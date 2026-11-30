@@ -62,6 +62,39 @@ ros2 launch crane_x7_stamp press_the_stamp_tf.launch.py stamp_below_grip:=0.05 p
 
 **実機で初めて動かすときは、`paper_z:=0.05` のように紙より高い位置を指定して、空中で押す動きを確かめてから**本当の高さに下げてください。
 
+## リポジトリの中身
+
+| フォルダ | 内容 |
+|---|---|
+| `crane_x7_stamp/` | ROS 2 パッケージ。押す動作（`press_the_stamp_tf`・`press_stamp_server`）、カードの押印欄を求めるノード（`card_target_publisher.py`）、launch |
+| `stamp_skill_msgs/` | BT などから呼ぶアクションの定義（`FindField`・`PressStamp`） |
+| `tools/` | ROS なしで使う道具（Web カメラのテスト画面、Web カメラを ROS に流すノード） |
+
+## BT などから呼ぶ（stamp_skills.launch.py）
+
+`press_the_stamp_tf` は `target_0` を見つけたら自動で押して終了します。BT（[manipulator_BehaviorTreeController](https://github.com/2026-robodesign-jubilant/manipulator_BehaviorTreeController)）などから「探して」「押して」と呼ぶときは、アクションで動く次の 2 つを使います。
+
+| アクション | 型 | すること |
+|---|---|---|
+| `find_field` | `stamp_skill_msgs/action/FindField` | カードが止まって見えるまで待ち、Claude で欄（`field_type` が `stamp` なら押印欄、`signature` なら署名欄）を探して `target_0` の TF を出す。`base_link` から見た位置・カード上の mm・欄のラベルを返す |
+| `press_stamp` | `stamp_skill_msgs/action/PressStamp` | `target_frame` の位置に、印面の真上 → 真下に押す → 止める → 持ち上げる → 待機姿勢。目標の位置は動き出す前に 1 回だけ読むので、手先のカメラからカードが見えなくなっても押せる |
+
+どちらも失敗したら abort し、取り消し（cancel）に応じます。
+
+```bash
+# ロボットと MoveIt（実機）。シミュレーションなら crane_x7_gazebo、ロボット無しなら use_mock_components:=true
+ros2 launch crane_x7_examples demo.launch.py port_name:=/dev/ttyUSB0
+# はんこのスキル（カメラの引数は card_target.launch.py と同じ）
+ros2 launch crane_x7_stamp stamp_skills.launch.py image_topic:=/webcam/image_raw camera_info_topic:=/webcam/camera_info
+# 呼んでみる
+ros2 action send_goal /find_field stamp_skill_msgs/action/FindField "{field_type: stamp, timeout: 10.0}"
+ros2 action send_goal /press_stamp stamp_skill_msgs/action/PressStamp "{target_frame: target_0}" --feedback
+# カメラ無しで押す動きだけ試す（固定座標の target_0、空中で押す）
+ros2 launch crane_x7_stamp stamp_skills.launch.py use_camera:=false use_fixed_target:=true paper_z:=0.05
+```
+
+2026-11-30 にロボット無し（`use_mock_components:=true`）で確認：`press_stamp` が最後まで成功・動作中の取り消し・目標の TF が無いときの abort、`find_field` が合成画像で真の位置と 1 mm 以内。
+
 ## ArUco カードの押印欄を押す（card_target_publisher）
 
 `card_target_publisher.py` は、四隅に ArUco マーカー（ID 1〜4）を印刷したカード（ocr リポジトリの `test_docs/card/corner0.pdf`）をカメラで見つけ、押印欄の位置を TF の `target_0` として出します。`press_the_stamp_tf` はそれを読んで押しに行きます。

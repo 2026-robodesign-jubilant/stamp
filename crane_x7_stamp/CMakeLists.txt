@@ -1,6 +1,6 @@
 # このファイルはKeitaro NakamuraとRyotaro Karikomiによって作成され, その後Akira Matsumotoによって変更されました.
 # 変更内容：fixed_position_publisherとopen_close_handの追加
-# 2026 年に Team Jubilant が変更: ROS 2 Jazzy 向けの修正（C++17・angles/tf2_ros の追加・realsense 依存の削除）と card_target_publisher.py のインストールを追加
+# 2026 年に Team Jubilant が変更: ROS 2 Jazzy 向けの修正（C++17・angles/tf2_ros の追加・realsense 依存の削除）、card_target_publisher.py と press_stamp_server の追加
 cmake_minimum_required(VERSION 3.5)
 project(crane_x7_stamp)
 
@@ -25,6 +25,8 @@ find_package(rclcpp REQUIRED)
 find_package(angles REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
+find_package(rclcpp_action REQUIRED)
+find_package(stamp_skill_msgs REQUIRED)
 
 add_executable(fixed_position_publisher
   src/fixed_position_publisher.cpp
@@ -71,6 +73,25 @@ ament_target_dependencies(press_the_stamp_tf
     OpenCV
     rclcpp
     tf2_geometry_msgs
+)
+
+# 2026 Jubilant: 押す動作をアクション press_stamp にしたノード（BT などから呼ぶ）
+add_executable(press_stamp_server
+  src/press_stamp_server.cpp
+)
+ament_target_dependencies(press_stamp_server
+    angles
+    geometry_msgs
+    moveit_ros_planning_interface
+    rclcpp
+    rclcpp_action
+    stamp_skill_msgs
+    tf2_geometry_msgs
+    tf2_ros
+)
+install(TARGETS
+  press_stamp_server
+  DESTINATION lib/${PROJECT_NAME}/
 )
 
 # src下のソースコードはTARGETSで

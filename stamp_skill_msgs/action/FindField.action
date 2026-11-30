@@ -1,0 +1,21 @@
+# カード（ArUco ID 1〜4 の紙）の上で、はんこを押す欄や署名欄を Claude で見つけ、TF に出す。
+# カードが timeout 秒以内に止まって見えない・欄が無い・Claude が失敗したときは abort する。
+
+# 探す欄の種類。"stamp"（押印欄）または "signature"（署名欄）
+string field_type
+# 0 なら無制限 [s]
+float32 timeout
+---
+# 見つけた欄の TF（card の子。例: target_0）
+string target_frame
+# base_frame（例: base_link）から見た欄の中心 [m]。ロボットの TF が無ければ 0
+geometry_msgs/Point position
+# カード上の位置（台紙の向き、紙の左上からの mm）
+float32 x_mm
+float32 y_mm
+# 欄の近くに書いてある言葉（例: Received by）
+string label
+string message
+---
+# waiting_for_card / asking_claude
+string state

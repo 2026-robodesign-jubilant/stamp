@@ -86,6 +86,22 @@ ros2 launch crane_x7_stamp press_the_stamp_tf.launch.py use_fixed_target:=false
 
 画像は `/camera/camera/color/image_raw`、カメラの情報（焦点距離など）は `/camera/camera/color/camera_info` を読みます。別のカメラに替えるときは `image_topic`・`camera_info_topic`・`camera_frame` を変えてください。Web カメラなど `camera_info` を出さないカメラは、先にキャリブレーションが必要です。
 
+### Web カメラを ROS で使う（webcam_publisher）
+
+usb_cam は手元の USB Web カメラで `Unable to start stream` になって使えなかったので、OpenCV でカメラを読んで ROS に流す `tools/webcam_publisher.py` を用意しました。`<名前空間>/image_raw`・`camera_info` を出し、`set_camera_info` でキャリブレーションの結果を `~/.ros/camera_info/hd_webcam.yaml` に保存します（次からは起動時に読み込む）。
+
+```bash
+python3 tools/webcam_publisher.py --ros-args -r __ns:=/webcam -p device:=/dev/video2
+# キャリブレーション（チェッカーボードは内側の角 8x6。--square は印刷したマスの実寸 m）
+ros2 run camera_calibration cameracalibrator --size 8x6 --square 0.025 \
+  --ros-args -r image:=/webcam/image_raw -r camera/set_camera_info:=/webcam/set_camera_info
+# card_target_publisher につなぐ
+ros2 launch crane_x7_stamp card_target.launch.py \
+  image_topic:=/webcam/image_raw camera_info_topic:=/webcam/camera_info
+```
+
+キャリブレーションでは、ボードを正面だけでなく 30〜45° 傾けた写真を多く入れてください（傾けが足りないと焦点距離が大きく外れる）。
+
 ### Web カメラで試す画面（ROS なし）
 
 `tools/card_camera_test.py` は、USB Web カメラの映像を表示し、「撮影して読む」（またはスペースキー）でその瞬間のカードを Claude に見せて、文書の種類・要点と押印欄の位置（カード上の mm・撮った画像の px）を表示します。押印欄のテスト用カードは ocr リポジトリの `test_docs/card/04_receipt.pdf`（正解 78, 110 mm）。

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache 2.0
 // このファイルは元々Keitaro NakamuraとRyotaro Karikomiによって作成され, その後Haruto YamamotoとAkira Matsumoyoによって変更されました.
 // 変更内容　ホームポジションの角度を調整, ピッキング動作をスタンピング動作に改変.
+// 2026 年に Team Jubilant が変更: ROS 2 Jazzy 向けの修正、押し込み動作（直線移動で押して持ち上げる）、開始姿勢の関節範囲の補正、パラメータの追加
 #include <chrono>
 #include <cmath>
 #include <memory>

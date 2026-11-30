@@ -68,6 +68,7 @@ ros2 launch crane_x7_stamp press_the_stamp_tf.launch.py stamp_below_grip:=0.05 p
 |---|---|
 | `crane_x7_stamp/` | ROS 2 パッケージ。押す動作（`press_the_stamp_tf`・`press_stamp_server`）、カードの押印欄を求めるノード（`card_target_publisher.py`）、launch |
 | `stamp_skill_msgs/` | BT などから呼ぶアクションの定義（`FindField`・`PressStamp`） |
+| `stamp_bt_nodes/` | チームの BT（manipulator_BehaviorTreeController）から呼ぶ BT ノード `FindField`・`PressStamp` と、読んで押す木の例（`trees/stamp_demo.xml`）。BT を使わないなら要らない |
 | `tools/` | ROS なしで使う道具（Web カメラのテスト画面、Web カメラを ROS に流すノード） |
 
 ## BT などから呼ぶ（stamp_skills.launch.py）
@@ -94,6 +95,24 @@ ros2 launch crane_x7_stamp stamp_skills.launch.py use_camera:=false use_fixed_ta
 ```
 
 2026-11-30 にロボット無し（`use_mock_components:=true`）で確認：`press_stamp` が最後まで成功・動作中の取り消し・目標の TF が無いときの abort、`find_field` が合成画像で真の位置と 1 mm 以内。
+
+## チームの BT に入れる（stamp_bt_nodes）
+
+`stamp_bt_nodes` は、[manipulator_BehaviorTreeController](https://github.com/2026-robodesign-jubilant/manipulator_BehaviorTreeController) の `bt_executor` が `plugin_libs` から読み込む BT ノードです。BT のリポジトリは変えずに、使う側が `plugin_libs` に `stamp_bt_nodes` を足します（`config/bt_executor_stamp.yaml` が例）。
+
+| BT ノード | 呼ぶアクション | ポート |
+|---|---|---|
+| `FindField` | `find_field` | 入力 `field_type`（stamp / signature）・`timeout`、出力 `target_frame`・`label` |
+| `PressStamp` | `press_stamp` | 入力 `target_frame`（既定 target_0）・`press_depth`・`velocity_scale` |
+
+`trees/stamp_demo.xml` は、BT の `read_document.xml` を元に「紙を待つ → 正対 → 読む → 読み上げる → 押印欄を探す → あれば押す（無ければ『押す場所が見つかりませんでした』）→ 次の紙を待つ」を繰り返す木です。
+
+```bash
+# manipulator_BehaviorTreeController を同じワークスペースか下のワークスペースに入れてビルドしておく
+ros2 launch stamp_bt_nodes stamp_demo.launch.py
+```
+
+2026-11-30 に、ロボット無し（モックの CRANE-X7）で木を最後まで確認：本物の `press_stamp`（固定座標）・本物の OCR（`read_text`・`speak`、中の Claude と VOICEVOX は偽物）・偽の `find_field`（見つかる／見つからないを交互）・BT の偽の正対と姿勢で、押す分岐と見つからない分岐の両方を通った。
 
 ## ArUco カードの押印欄を押す（card_target_publisher）
 

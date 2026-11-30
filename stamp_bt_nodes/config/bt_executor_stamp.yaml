@@ -1,0 +1,10 @@
+# manipulator_bt の bt_executor.yaml に、はんこの BT ノード（stamp_bt_nodes）を足したもの
+bt_executor:
+  ros__parameters:
+    tick_rate_hz: 10.0
+    groot_port: 1667
+    restart_on_finish: false
+    plugin_libs:
+      - manipulator_bt_skill_nodes
+      - manipulator_bt_condition_nodes
+      - stamp_bt_nodes

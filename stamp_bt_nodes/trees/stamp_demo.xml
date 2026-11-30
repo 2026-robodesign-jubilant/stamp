@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  紙を見つけて正対し、読み上げ、押印欄があれば はんこを押す。次の紙を待って繰り返す。
+  manipulator_bt の read_document.xml を元に、読み上げの後に「欄を探す → 押す」を足したもの（疲れの分岐は省いた）。
+
+  使うノード:
+    manipulator_bt … MoveToNamedPose / AlignToTarget / ReadText / Speak / IsTargetVisible
+    stamp_bt_nodes … FindField / PressStamp
+
+  card_frame は紙の TF。はんこの card_target_publisher が出す "card" を既定にしている
+  （aruco_follower のマーカーを使うなら marker_0 などに変える）。
+-->
+<root BTCPP_format="4" main_tree_to_execute="StampDemo">
+
+  <BehaviorTree ID="StampDemo">
+    <Sequence>
+      <Script code="card_frame := 'card'"/>
+      <MoveToNamedPose pose="watch"/>
+      <Repeat num_cycles="-1">
+        <SubTree ID="StampOnePaper" _autoremap="true"/>
+      </Repeat>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- 紙を1枚処理する。失敗したら待機姿勢に戻ってやり直す（3回まで） -->
+  <BehaviorTree ID="StampOnePaper">
+    <RetryUntilSuccessful num_attempts="3">
+      <Fallback>
+        <Sequence>
+          <SubTree ID="WaitForCard" _autoremap="true"/>
+          <AlignToTarget target_frame="{card_frame}" settle_time="1.5"/>
+          <RetryUntilSuccessful num_attempts="2">
+            <ReadText min_confidence="0.6" text="{text}" confidence="{confidence}"/>
+          </RetryUntilSuccessful>
+          <Speak text="{text}"/>
+          <!-- 押印欄があれば押す。無ければそう言って次へ。押すのに失敗したら、この紙はやり直し -->
+          <IfThenElse>
+            <FindField field_type="stamp" timeout="10.0" target_frame="{field_frame}" label="{label}"/>
+            <Sequence>
+              <Speak text="はんこを押します"/>
+              <PressStamp target_frame="{field_frame}"/>
+              <Speak text="押しました"/>
+            </Sequence>
+            <Speak text="押す場所が見つかりませんでした"/>
+          </IfThenElse>
+          <MoveToNamedPose pose="watch"/>
+          <SubTree ID="WaitForNewCard" _autoremap="true"/>
+        </Sequence>
+        <!-- リカバリ。終わったら失敗を返して RetryUntilSuccessful にやり直させる -->
+        <ForceFailure>
+          <Sequence>
+            <MoveToNamedPose pose="watch"/>
+            <Speak text="あれ、どこだっけ"/>
+          </Sequence>
+        </ForceFailure>
+      </Fallback>
+    </RetryUntilSuccessful>
+  </BehaviorTree>
+
+  <!-- 紙が見えるまで待つ -->
+  <BehaviorTree ID="WaitForCard">
+    <RetryUntilSuccessful num_attempts="-1">
+      <Fallback>
+        <IsTargetVisible target_frame="{card_frame}"/>
+        <!-- 1回分の試行で必ず一度 RUNNING を返し、同じ tick の中で回り続けないようにする -->
+        <ForceFailure>
+          <Sleep msec="500"/>
+        </ForceFailure>
+      </Fallback>
+    </RetryUntilSuccessful>
+  </BehaviorTree>
+
+  <!-- いまの紙が取り除かれ、次の紙が置かれるまで待つ -->
+  <BehaviorTree ID="WaitForNewCard">
+    <Sequence>
+      <RetryUntilSuccessful num_attempts="-1">
+        <Sequence>
+          <Sleep msec="300"/>
+          <Inverter>
+            <IsTargetVisible target_frame="{card_frame}"/>
+          </Inverter>
+        </Sequence>
+      </RetryUntilSuccessful>
+      <RetryUntilSuccessful num_attempts="-1">
+        <Sequence>
+          <Sleep msec="300"/>
+          <IsTargetVisible target_frame="{card_frame}"/>
+        </Sequence>
+      </RetryUntilSuccessful>
+    </Sequence>
+  </BehaviorTree>
+
+</root>

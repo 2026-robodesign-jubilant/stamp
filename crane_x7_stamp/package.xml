@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
-<!-- 2026 年に Team Jubilant が変更: ROS 2 Jazzy 向けの依存の修正（realsense の削除、angles・tf2_ros・Python ノード用の依存の追加） -->
+<!-- 2026 年に Team Jubilant が変更: ROS 2 Jazzy 向けの依存の修正（realsense の削除、angles・tf2_ros・Python ノード用の依存の追加）、アクション（rclcpp_action・stamp_skill_msgs）の依存の追加 -->
 <package format="3">
   <name>crane_x7_stamp</name>
   <version>1.0.0</version>
@@ -24,6 +24,8 @@
   <depend>rclcpp</depend>
   <depend>tf2_ros</depend>
   <depend>tf2_geometry_msgs</depend>
+  <depend>rclcpp_action</depend>
+  <depend>stamp_skill_msgs</depend>
   <exec_depend>python3-opencv</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>rclpy</exec_depend>

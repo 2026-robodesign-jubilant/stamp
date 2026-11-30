@@ -1,0 +1,15 @@
+# target_frame の位置に、掴んでいるはんこを真上から押して持ち上げ、待機姿勢に戻る。
+# 目標の TF が無い・届かない・直線で押せないときは abort する。取り消されたら持ち上げてから止まる。
+
+string target_frame
+# 紙の表面よりどれだけ下まで押し込むか [m]。0 ならサーバの既定値
+float32 press_depth
+# 押し込み・持ち上げの速さ（最大速度に対する割合）。0 ならサーバの既定値
+float32 velocity_scale
+---
+string message
+---
+# approach / press / hold / lift / home
+string state
+# 0〜1
+float32 progress

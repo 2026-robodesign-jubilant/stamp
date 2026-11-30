@@ -18,6 +18,10 @@
 
 card 座標系: 原点は台紙の向きでの紙の左上の角。x は台紙の右向き、y は台紙の下向き、z は紙の裏向き（単位 m、実際の大きさ）。
 
+BT などから呼ぶときは auto_find:=false にして、アクション find_field（stamp_skill_msgs/action/FindField）で
+「押印欄（stamp）」か「署名欄（signature）」を探させる。呼ばれたときだけ Claude に問い合わせ、見つけた欄を
+target_frame の TF として出し、base_frame から見た位置を結果で返す。
+
 Claude を使わずに試すときは、押印欄の位置をパラメータ stamp_point_mm で直接渡す
 （台紙の向きで紙の左上からの mm。例: -p stamp_point_mm:="[180.0, 110.0]"）。
 
@@ -36,9 +40,14 @@ import numpy as np
 import rclpy
 from cv_bridge import CvBridge
 from geometry_msgs.msg import TransformStamped
+from rclpy.action import ActionServer, CancelResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
-from tf2_ros import TransformBroadcaster
+from stamp_skill_msgs.action import FindField
+from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
 try:
     import anthropic
@@ -71,6 +80,19 @@ If there is a printed box for it, give the centre of the box. If there are sever
 the document most clearly asks the reader to stamp. If there is none, set found to false.
 Coordinates are in pixels of the image you were given: x to the right, y downward, origin at the top-left.
 """
+
+# 2026 Jubilant: 署名欄を探すとき（FindField の field_type="signature"）
+SIGNATURE_PROMPT = """\
+You look at a photo of a paper document, taken straight from above and cropped to the paper.
+Find the place where the reader should write their signature or name: a line or box labelled
+for example "Signature", "Sign here", "Name", "Received by", "署名", "氏名", "サイン".
+Give the centre of the blank space where the handwriting should go (not the printed label).
+If there are several, choose the one the document most clearly asks the reader to sign. If there is none, set found to false.
+Coordinates are in pixels of the image you were given: x to the right, y downward, origin at the top-left.
+"""
+
+PROMPTS = {'stamp': SYSTEM_PROMPT, 'signature': SIGNATURE_PROMPT}
+QUESTIONS = {'stamp': 'Where should the stamp go?', 'signature': 'Where should the signature go?'}
 
 
 class StampField(BaseModel):
@@ -113,6 +135,10 @@ class CardTargetPublisher(Node):
         self.declare_parameter('target_frame', 'target_0')
         self.declare_parameter('stamp_point_mm', [0.0, 0.0])   # [0, 0] のときは Claude で探す
         self.declare_parameter('print_scale', 1.0)              # 印刷の倍率（実際の大きさ ÷ PDF の大きさ）
+        # true: カードが止まったら自動で押印欄を探す（今までの動き）。
+        # false: アクション find_field で呼ばれたときだけ探す（BT から使うとき）
+        self.declare_parameter('auto_find', True)
+        self.declare_parameter('base_frame', 'base_link')       # find_field の結果の位置をどこから見て返すか
 
         self.card_frame = self.get_parameter('card_frame').value
         self.target_frame = self.get_parameter('target_frame').value
@@ -149,12 +175,26 @@ class CardTargetPublisher(Node):
                 raise RuntimeError('anthropic が入っていません。stamp_point_mm を渡すか、仮想環境を有効にしてください')
             self.client = anthropic.Anthropic()
 
+        self.auto_find = bool(self.get_parameter('auto_find').value)
+        self.base_frame = self.get_parameter('base_frame').value
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        # find_field 用に、最新の画像とカードの角と「止まっているか」を覚えておく
+        self.lock = threading.Lock()
+        self.latest = None   # (時刻, 画像, 16 角, 止まっているか)
+
+        group = ReentrantCallbackGroup()
         self.create_subscription(
-            CameraInfo, self.get_parameter('camera_info_topic').value, self.on_camera_info, 10)
+            CameraInfo, self.get_parameter('camera_info_topic').value, self.on_camera_info, 10,
+            callback_group=group)
         self.create_subscription(
-            Image, self.get_parameter('image_topic').value, self.on_image, 10)
+            Image, self.get_parameter('image_topic').value, self.on_image, 10, callback_group=group)
+        self.find_server = ActionServer(
+            self, FindField, 'find_field', self.on_find_field,
+            cancel_callback=lambda _: CancelResponse.ACCEPT, callback_group=group)
         mode = f'手動で {self.manual_point} mm' if self.manual_point else 'Claude で探す'
-        self.get_logger().info(f'カードを待っています（押印欄: {mode}）')
+        when = 'カードが止まったら自動で' if self.auto_find else 'find_field で呼ばれたら'
+        self.get_logger().info(f'カードを待っています（押印欄: {mode}、{when}）')
 
     def on_camera_info(self, msg):
         if self.camera_matrix is None:
@@ -200,10 +240,11 @@ class CardTargetPublisher(Node):
         else:
             self.still_since = None
         self.prev_pts = image_points
+        still = self.still_since is not None and now - self.still_since >= STILL_SEC
+        with self.lock:
+            self.latest = (now, image, image_points, still)
 
-        if self.field_mm is not None or self.searching:
-            return
-        if self.still_since is None or now - self.still_since < STILL_SEC:
+        if not self.auto_find or self.field_mm is not None or self.searching or not still:
             return
 
         if self.manual_point is not None:
@@ -247,64 +288,161 @@ class CardTargetPublisher(Node):
         warped = cv2.warpPerspective(image, h, size)
         return cv2.rotate(warped, cv2.ROTATE_90_COUNTERCLOCKWISE)
 
+    def ask_claude(self, warped, field_type='stamp'):
+        """補正した画像を Claude に見せて欄を探す。
+        見つかれば (x_mm, y_mm, label)（台紙の向きの mm）、無ければ None。失敗したら例外。"""
+        ok, jpg = cv2.imencode('.jpg', warped, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        data = base64.standard_b64encode(jpg.tobytes()).decode('utf-8')
+        h, w = warped.shape[:2]
+        t0 = time.monotonic()
+        # 安全上の理由で断られたときは、別のモデルが自動で答え直す（fallbacks）
+        response = self.client.beta.messages.parse(
+            model=MODEL,
+            max_tokens=16000,
+            betas=['server-side-fallback-2026-07-01'],
+            fallbacks='default',
+            system=PROMPTS[field_type],
+            messages=[{
+                'role': 'user',
+                'content': [
+                    {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': data}},
+                    {'type': 'text', 'text': f'The image is {w} x {h} pixels. {QUESTIONS[field_type]}'},
+                ],
+            }],
+            output_format=StampField,
+        )
+        dt = time.monotonic() - t0
+        if response.stop_reason == 'refusal':
+            raise RuntimeError('Claude が回答を断りました')
+        field = response.parsed_output
+        self.get_logger().info(
+            f'Claude の返事（{dt:.1f} 秒）: found={field.found} '
+            f'({field.center_x:.0f}, {field.center_y:.0f}) px「{field.label}」 {field.reason}')
+        if not field.found:
+            return None
+        # 読む向きの画像の px → 台紙の向きの mm（rectify で左に 90° 回したのを戻す）
+        return SHEET_W - field.center_y / PX_PER_MM, field.center_x / PX_PER_MM, field.label
+
     def find_field_with_claude(self, warped):
         try:
-            ok, jpg = cv2.imencode('.jpg', warped, [cv2.IMWRITE_JPEG_QUALITY, 90])
-            data = base64.standard_b64encode(jpg.tobytes()).decode('utf-8')
-            h, w = warped.shape[:2]
-            t0 = time.monotonic()
-            # 安全上の理由で断られたときは、別のモデルが自動で答え直す（fallbacks）
-            response = self.client.beta.messages.parse(
-                model=MODEL,
-                max_tokens=16000,
-                betas=['server-side-fallback-2026-07-01'],
-                fallbacks='default',
-                system=SYSTEM_PROMPT,
-                messages=[{
-                    'role': 'user',
-                    'content': [
-                        {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': data}},
-                        {'type': 'text', 'text': f'The image is {w} x {h} pixels. Where should the stamp go?'},
-                    ],
-                }],
-                output_format=StampField,
-            )
-            dt = time.monotonic() - t0
-            if response.stop_reason == 'refusal':
-                self.get_logger().warn('Claude が回答を断りました')
-                return
-            field = response.parsed_output
-            self.get_logger().info(
-                f'Claude の返事（{dt:.1f} 秒）: found={field.found} '
-                f'({field.center_x:.0f}, {field.center_y:.0f}) px「{field.label}」 {field.reason}')
-            if not field.found:
+            found = self.ask_claude(warped)
+            if found is None:
                 self.get_logger().warn('押印欄が見つかりませんでした')
                 return
-            # 読む向きの画像の px → 台紙の向きの mm（rectify で左に 90° 回したのを戻す）
-            x_mm = SHEET_W - field.center_y / PX_PER_MM
-            y_mm = field.center_x / PX_PER_MM
-            self.set_field([x_mm, y_mm], f'Claude「{field.label}」')
+            self.set_field(found[:2], f'Claude「{found[2]}」')
         except Exception as e:  # noqa: BLE001  通信の失敗などでノードを止めない
             self.get_logger().error(f'Claude への問い合わせに失敗しました: {e}')
         finally:
             self.searching = False
 
     def set_field(self, point_mm, how):
+        """欄の位置を覚えて、以降 target_frame の TF を出す。カードの外なら使わずに False。"""
         x_mm, y_mm = float(point_mm[0]), float(point_mm[1])
         if not (0 <= x_mm <= SHEET_W and 0 <= y_mm <= SHEET_H):
             self.get_logger().warn(f'押印欄 ({x_mm:.1f}, {y_mm:.1f}) mm がカードの外なので使いません')
-            return
+            return False
         self.field_mm = (x_mm, y_mm)
         self.get_logger().info(
             f'押印欄を {self.target_frame} として出します: 台紙の左上から ({x_mm:.1f}, {y_mm:.1f}) mm（{how}）')
+        return True
+
+    # ---- アクション find_field（2026 Jubilant） -----------------------------------
+    def on_find_field(self, goal_handle):
+        """カードが止まって見えるまで待ち、Claude で欄を探して target_frame の TF を出す。"""
+        goal = goal_handle.request
+        result = FindField.Result()
+        field_type = goal.field_type or 'stamp'
+
+        def feedback(state):
+            fb = FindField.Feedback()
+            fb.state = state
+            goal_handle.publish_feedback(fb)
+
+        def abort(message):
+            self.get_logger().warn(f'find_field: {message}')
+            result.message = message
+            goal_handle.abort()
+            return result
+
+        if field_type not in PROMPTS:
+            return abort(f'field_type は {list(PROMPTS)} のどれか（"{field_type}" は知らない）')
+        if self.searching:
+            return abort('自動の探索が Claude に問い合わせ中です')
+
+        # --- 1. カードが止まって見えるまで待つ ---
+        feedback('waiting_for_card')
+        deadline = time.monotonic() + goal.timeout if goal.timeout > 0 else None
+        start = time.monotonic()
+        while True:
+            if goal_handle.is_cancel_requested:
+                goal_handle.canceled()
+                return result
+            if deadline is not None and time.monotonic() > deadline:
+                return abort('カードが止まって見えません（ArUco の ID 1〜4 と camera_info を確認）')
+            with self.lock:
+                latest = self.latest
+            # 呼ばれた後の画像で、止まっていると判定されたものを使う
+            if latest is not None and latest[0] > start and latest[3]:
+                break
+            time.sleep(0.05)
+        _, image, image_points, _ = latest
+
+        # --- 2. 欄を決める（手動の位置があればそれ、無ければ Claude） ---
+        if self.manual_point is not None:
+            found = (self.manual_point[0], self.manual_point[1], '手動で指定')
+        else:
+            feedback('asking_claude')
+            box = {}
+
+            def work():
+                try:
+                    box['found'] = self.ask_claude(self.rectify(image, image_points), field_type)
+                except Exception as e:  # noqa: BLE001
+                    box['error'] = e
+
+            worker = threading.Thread(target=work, daemon=True)
+            worker.start()
+            while worker.is_alive():
+                if goal_handle.is_cancel_requested:
+                    goal_handle.canceled()   # Claude への問い合わせは止められないので、返事は捨てる
+                    return result
+                time.sleep(0.1)
+            if 'error' in box:
+                return abort(f'Claude への問い合わせに失敗しました: {box["error"]}')
+            found = box['found']
+            if found is None:
+                return abort('欄が見つかりませんでした' if field_type == 'stamp' else '署名欄が見つかりませんでした')
+        if not self.set_field(found[:2], found[2]):
+            return abort(f'欄 ({found[0]:.1f}, {found[1]:.1f}) mm がカードの外です')
+
+        # --- 3. 結果。base_frame から見た位置は、TF が届くまで少し待って読む ---
+        result.target_frame = self.target_frame
+        result.x_mm, result.y_mm = float(found[0]), float(found[1])
+        result.label = found[2]
+        for _ in range(20):
+            try:
+                t = self.tf_buffer.lookup_transform(self.base_frame, self.target_frame, Time())
+                p = t.transform.translation
+                result.position.x, result.position.y, result.position.z = p.x, p.y, p.z
+                break
+            except TransformException:
+                time.sleep(0.05)
+        else:
+            self.get_logger().info(f'{self.base_frame} → {self.target_frame} の TF が無いので、position は 0 のまま返します')
+        result.message = f'{result.label}（{result.x_mm:.1f}, {result.y_mm:.1f} mm）'
+        goal_handle.succeed()
+        return result
 
 
 def main():
     rclpy.init()
     node = CardTargetPublisher()
+    # find_field の実行中も画像を受け取り続けるため、複数スレッドで回す
+    executor = MultiThreadedExecutor()
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

@@ -27,6 +27,8 @@ def generate_launch_description():
                               description='取り付け位置の static TF を出すか（別で出すなら false）'),
         DeclareLaunchArgument('stamp_point_mm', default_value='[0.0, 0.0]',
                               description='押印欄の位置（台紙の向き、紙の左上から mm）。[0.0, 0.0] なら Claude で探す'),
+        DeclareLaunchArgument('print_scale', default_value='1.0',
+                              description='カードの印刷の倍率（実際の大きさ ÷ PDF の大きさ。95% に縮んだら 0.95）'),
     ]
     mount = {}
     for name in ['x', 'y', 'z', 'roll', 'pitch', 'yaw']:
@@ -52,6 +54,7 @@ def generate_launch_description():
             'image_topic': LaunchConfiguration('image_topic'),
             'camera_info_topic': LaunchConfiguration('camera_info_topic'),
             'stamp_point_mm': ParameterValue(LaunchConfiguration('stamp_point_mm'), value_type=None),
+            'print_scale': ParameterValue(LaunchConfiguration('print_scale'), value_type=float),
         }],
     )
     return LaunchDescription(args + [

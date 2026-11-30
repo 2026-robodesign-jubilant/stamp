@@ -16,10 +16,15 @@
   - 台紙の向きで横 210 × 縦 148.5 mm。台紙の右端が、読むときの上
   - 台紙の向きで左上 ID 1・右上 ID 2・右下 ID 3・左下 ID 4。黒い四角は一辺 30 mm、紙の端から 15.5 mm
 
-card 座標系: 原点は台紙の向きでの紙の左上の角。x は台紙の右向き、y は台紙の下向き、z は紙の裏向き（単位 m）。
+card 座標系: 原点は台紙の向きでの紙の左上の角。x は台紙の右向き、y は台紙の下向き、z は紙の裏向き（単位 m、実際の大きさ）。
 
 Claude を使わずに試すときは、押印欄の位置をパラメータ stamp_point_mm で直接渡す
 （台紙の向きで紙の左上からの mm。例: -p stamp_point_mm:="[180.0, 110.0]"）。
+
+印刷が縮んだカード（例: 「用紙に合わせる」で 95% になったもの）は、パラメータ print_scale に倍率を渡す
+（例: -p print_scale:=0.95）。カードの寸法・押印欄の mm はすべて元の PDF の値のまま扱い、
+カメラからの距離を出すところ（solvePnP の点と card → target_0）だけ実際の大きさに直す。
+倍率は、マーカー 1 と 2 の外側の端から端まで（元の PDF で 179 mm）を測って割ると正確。
 """
 
 import base64
@@ -107,19 +112,27 @@ class CardTargetPublisher(Node):
         self.declare_parameter('card_frame', 'card')
         self.declare_parameter('target_frame', 'target_0')
         self.declare_parameter('stamp_point_mm', [0.0, 0.0])   # [0, 0] のときは Claude で探す
+        self.declare_parameter('print_scale', 1.0)              # 印刷の倍率（実際の大きさ ÷ PDF の大きさ）
 
         self.card_frame = self.get_parameter('card_frame').value
         self.target_frame = self.get_parameter('target_frame').value
         manual = list(self.get_parameter('stamp_point_mm').value)
         self.manual_point = manual if any(v != 0.0 for v in manual) else None
+        self.scale = float(self.get_parameter('print_scale').value)
+        if not 0.5 < self.scale < 1.5:
+            raise ValueError(f'print_scale が {self.scale} です。0.95 のような倍率を渡してください')
+        if self.scale != 1.0:
+            self.get_logger().info(
+                f'印刷の倍率 {self.scale}: マーカーの一辺 {MARKER_MM * self.scale:.1f} mm として計算します')
 
         self.bridge = CvBridge()
         self.dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
         ref = marker_corners_mm()
         self.ref_mm = ref
-        # solvePnP 用の 3 次元の点（card 座標系、m）。ID 1〜4 の順に 4 角ずつ
+        # solvePnP 用の 3 次元の点（card 座標系、実際の大きさの m）。ID 1〜4 の順に 4 角ずつ
         self.object_points = np.concatenate(
-            [np.hstack([ref[i] / 1000.0, np.zeros((4, 1), np.float32)]) for i in MARKER_IDS])
+            [np.hstack([ref[i] * self.scale / 1000.0, np.zeros((4, 1), np.float32)])
+             for i in MARKER_IDS])
 
         self.camera_matrix = None
         self.dist_coeffs = None
@@ -220,8 +233,8 @@ class CardTargetPublisher(Node):
             f.header.stamp = header.stamp
             f.header.frame_id = self.card_frame
             f.child_frame_id = self.target_frame
-            f.transform.translation.x = self.field_mm[0] / 1000.0
-            f.transform.translation.y = self.field_mm[1] / 1000.0
+            f.transform.translation.x = self.field_mm[0] * self.scale / 1000.0
+            f.transform.translation.y = self.field_mm[1] * self.scale / 1000.0
             f.transform.rotation.w = 1.0
             transforms.append(f)
         self.tf_broadcaster.sendTransform(transforms)

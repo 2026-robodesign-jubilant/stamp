@@ -82,6 +82,8 @@ ros2 launch crane_x7_stamp card_target.launch.py stamp_point_mm:="[135.0, 118.0]
 ros2 launch crane_x7_stamp press_the_stamp_tf.launch.py use_fixed_target:=false
 ```
 
+**カードは「実際のサイズ（100%）」で印刷してください。** 縮んだカード（「用紙に合わせる」で 95% になったものなど）を使うときは `print_scale:=0.95` のように倍率を渡します。倍率はマーカー 1 と 2 の外側の端から端まで（PDF では 179 mm）を測って割ると正確です。倍率がずれると、カメラからの距離がその割合でずれます（40 cm 先で 5% なら 2 cm）。押印欄の mm（`stamp_point_mm` や Claude の答え）は、縮んでいても元の PDF の値のままで構いません。
+
 画像は `/camera/camera/color/image_raw`、カメラの情報（焦点距離など）は `/camera/camera/color/camera_info` を読みます。別のカメラに替えるときは `image_topic`・`camera_info_topic`・`camera_frame` を変えてください。Web カメラなど `camera_info` を出さないカメラは、先にキャリブレーションが必要です。
 
 ### Web カメラで試す画面（ROS なし）

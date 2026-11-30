@@ -1,5 +1,6 @@
 # このファイルはKeitaro NakamuraとRyotaro Karikomiによって作成され, その後Akira Matsumotoによって変更されました.
 # 変更内容：fixed_position_publisherとopen_close_handの追加
+# 2026 年に Team Jubilant が変更: ROS 2 Jazzy 向けの修正（C++17・angles/tf2_ros の追加・realsense 依存の削除）と card_target_publisher.py のインストールを追加
 cmake_minimum_required(VERSION 3.5)
 project(crane_x7_stamp)
 

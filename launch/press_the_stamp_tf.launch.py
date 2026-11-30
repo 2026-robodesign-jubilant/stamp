@@ -6,6 +6,7 @@
 #   color_detection : fixed_position_publisher
 #   crane_x7_simple_example : crane_x7_stamp
 #   pick_and_move_tf : press_the_stamp_tf
+# 2026 年に Team Jubilant が変更: ROS 2 Jazzy 向けの修正（MoveItConfigsBuilder）、押し込みのパラメータと use_fixed_target の追加
 
 from crane_x7_description.robot_description_loader import RobotDescriptionLoader
 from launch import LaunchDescription

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache 2.0
 # このファイルはKeitaro Nakamuraによって作成されたpick_and_move.launch.pyをコピーし, Akira Matsumotoが一部を改変したものです.
 # 変更内容　動作するパッケージ名とプログラム名の変更
+# 2026 年に Team Jubilant が変更: ROS 2 Jazzy 向けに、MoveIt の設定を MoveItConfigsBuilder で読むように修正
 from crane_x7_description.robot_description_loader import RobotDescriptionLoader
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument

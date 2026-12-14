@@ -1,0 +1,13 @@
+# はんこを置き場から取る（take）・置き場へ戻す（return）。
+# 置き場は、サーバのパラメータ stand_pose の姿勢にしたときの手の真下。はんこは印面を下にして立てておく。
+# 取り消されたら、置き場の上まで持ち上げてから止まる。
+
+# "take" か "return"
+string command
+---
+string message
+---
+# move / lower / grip / release / lift / home
+string state
+# 0〜1
+float32 progress

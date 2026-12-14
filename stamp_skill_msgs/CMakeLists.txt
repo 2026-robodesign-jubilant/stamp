@@ -8,6 +8,7 @@ find_package(geometry_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "action/FindField.action"
   "action/PressStamp.action"
+  "action/StampTool.action"
   DEPENDENCIES geometry_msgs
 )
 

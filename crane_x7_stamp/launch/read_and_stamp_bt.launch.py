@@ -5,7 +5,7 @@
 スキルのサーバは別に起動しておく:
   アーム   … aruco_follower の arm_skill_server（watch_pose・follow_marker）
   OCR      … ocr_skills の skill_server（read_card・speak_card・say_*）
-  はんこ   … stamp_skills.launch.py（find_stamp_field・stamp_card、紙の TF と bt/card_visible）
+  はんこ   … stamp_skills.launch.py（find_stamp_field・stamp_card、紙の TF と bt/card_visible・bt/card_toward_robot）
 
   ros2 launch crane_x7_stamp read_and_stamp_bt.launch.py
 """
@@ -30,8 +30,9 @@ def generate_launch_description():
         output='screen',
         parameters=[{
             'tree_file': LaunchConfiguration('tree_file'),
-            # 紙が見えているか（card_target_publisher が bt/card_visible に流す）を、木の {card_visible} にする
-            'bool_inputs': ['card_visible'],
+            # card_target_publisher が bt/card_visible（紙が見えているか）と bt/card_toward_robot（紙がロボット向きか）に
+            # 流す値を、木の {card_visible}・{card_toward_robot} にする
+            'bool_inputs': ['card_visible', 'card_toward_robot'],
         }],
     )
     return LaunchDescription([tree_file, bt_executor])

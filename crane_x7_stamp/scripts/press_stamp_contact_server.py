@@ -12,6 +12,10 @@
     TF（実際の関節角）で印面の位置を確かめ、ずれた分だけ指令を直してから下ろす。
   - 押す直前に握り直し（力が grip_effort を超えるまで 1° ずつ閉じる）、終わったら少し緩める。
 
+はんこ置き場を使うとき（use_stand:=true）は、アクション stamp_tool で はんこを取る（take）・戻す（return）。
+置き場は「stand_pose の姿勢にしたときの手の真下」。はんこは印面を下にして立てておく（2026-12-14 時点で実機は未確認）。
+use_stand:=false（既定）のときは、stamp_tool は何もせずに成功する（はんこは人が持たせたまま）。
+
 MoveIt（move_group）とロボットは別に起動しておく。move_group とはアクションとサービスで話すので、
 このノードに MoveIt の設定を渡す必要はない。
 """
@@ -34,7 +38,7 @@ from moveit_msgs.action import ExecuteTrajectory, MoveGroup
 from moveit_msgs.msg import Constraints, JointConstraint
 from moveit_msgs.srv import GetCartesianPath
 from sensor_msgs.msg import JointState
-from stamp_skill_msgs.action import PressStamp
+from stamp_skill_msgs.action import PressStamp, StampTool
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectoryPoint
@@ -124,6 +128,14 @@ class PressStampContactServer(Node):
         self.use_gripper = d('use_gripper', True).value
         self.grip_effort = d('grip_effort', 1.2).value        # 押す前にここまで握る [N·m]
         self.grip_relax_deg = d('grip_relax_deg', 1.5).value  # 終わったらこれだけ緩める [deg]
+        # はんこ置き場（stamp_tool の take / return）
+        self.use_stand = d('use_stand', False).value       # false なら take / return は何もせず成功する
+        # 置き場の真上の姿勢 [deg]。既定は「押す前の姿勢」を根元で 60° 左へ回したもの。置き場はこの手の真下に置く
+        self.stand_pose = [float(v) for v in d('stand_pose', [60.0, -4.0, 0.0, -109.0, 0.0, -66.0, 90.0]).value]
+        self.stand_tip_z = d('stand_tip_z', 0.01).value    # 置き場に立てたはんこの印面の高さ [m]（base_frame）
+        self.stand_open_deg = d('stand_open_deg', 30.0).value   # はんこをまたぐときの指の開き [deg]
+        self.stand_close_deg = d('stand_close_deg', 8.0).value  # 握る前にここまで閉じる [deg]（はんこの太さより少し開いた角度）
+        self.stand_speed = d('stand_speed', 0.03).value    # 置き場で上下する速さ [m/s]
         # 目標の TF がこれより古ければ「見えていない」として押さない [s]
         self.max_target_age = d('max_target_age', 10.0).value
         # 試験用：下ろし始めてからこの秒数で「当たった」ことにする（モックの腕には力が無いため）。0 なら使わない
@@ -148,12 +160,18 @@ class PressStampContactServer(Node):
         self.stop_pub = self.create_publisher(String, '/trajectory_execution_event', 1)
         self.busy = False
         self.gh = None
+        self.fb_cls = PressStamp.Feedback   # いま実行中のアクションの feedback の型
         self.allow_cancel = True   # 後片付け（持ち上げ・待機姿勢）の間は取り消しを受けない
         self.server = ActionServer(
             self, PressStamp, 'press_stamp', self.execute,
             goal_callback=self.on_goal, cancel_callback=lambda _: CancelResponse.ACCEPT,
             callback_group=ReentrantCallbackGroup())
-        self.get_logger().info('press_stamp を待っています（当たるまで下ろす版）')
+        self.tool_server = ActionServer(
+            self, StampTool, 'stamp_tool', self.execute_tool,
+            goal_callback=self.on_tool_goal, cancel_callback=lambda _: CancelResponse.ACCEPT,
+            callback_group=ReentrantCallbackGroup())
+        stand = 'はんこ置き場を使う' if self.use_stand else 'はんこ置き場は使わない'
+        self.get_logger().info(f'press_stamp と stamp_tool を待っています（当たるまで下ろす版、{stand}）')
 
     # --- 受け取り ---
     def on_joint_states(self, m):
@@ -174,8 +192,51 @@ class PressStampContactServer(Node):
         self.get_logger().info(f'press_stamp: {goal.target_frame}')
         return GoalResponse.ACCEPT
 
+    def on_tool_goal(self, goal):
+        if goal.command not in ('take', 'return'):
+            self.get_logger().warn(f'stamp_tool: command は take か return（"{goal.command}" は知らない）')
+            return GoalResponse.REJECT
+        if self.busy:
+            self.get_logger().warn('動いている途中なので、新しい goal は受け付けません')
+            return GoalResponse.REJECT
+        self.busy = True
+        self.get_logger().info(f'stamp_tool: {goal.command}')
+        return GoalResponse.ACCEPT
+
+    def execute_tool(self, gh):
+        self.gh = gh
+        self.fb_cls = StampTool.Feedback
+        result = StampTool.Result()
+        try:
+            if not self.use_stand:
+                result.message = '置き場を使わない設定（use_stand:=false）なので、何もしません'
+            elif gh.request.command == 'take':
+                self.take_stamp()
+                result.message = 'はんこを取りました'
+            else:
+                self.return_stamp()
+                result.message = 'はんこを戻しました'
+            gh.succeed()
+            self.get_logger().info(result.message)
+        except Canceled:
+            result.message = '取り消されました'
+            gh.canceled()
+            self.get_logger().info('取り消されました')
+        except Abort as e:
+            result.message = str(e)
+            gh.abort()
+            self.get_logger().error(str(e))
+        except Exception as e:  # noqa: BLE001
+            result.message = f'内部のエラー: {e!r}'
+            gh.abort()
+            self.get_logger().error(result.message + '\n' + traceback.format_exc())
+        finally:
+            self.busy = False
+        return result
+
     def execute(self, gh):
         self.gh = gh
+        self.fb_cls = PressStamp.Feedback
         result = PressStamp.Result()
         try:
             self.run(gh.request)
@@ -217,7 +278,7 @@ class PressStampContactServer(Node):
             raise Canceled()
 
     def report(self, state, progress):
-        fb = PressStamp.Feedback()
+        fb = self.fb_cls()
         fb.state, fb.progress = state, float(progress)
         self.gh.publish_feedback(fb)
 
@@ -582,6 +643,90 @@ class PressStampContactServer(Node):
                 self.go_named(INIT_POSE, '待機姿勢')
             if tight is not None:
                 self.send_hand(tight + self.grip_relax_deg)
+        except Abort as e:
+            error = error or e
+        finally:
+            self.allow_cancel = True
+        if error:
+            raise error
+        self.report('home', 1.0)
+
+    # --- はんこ置き場（stamp_tool） ---
+    def stand_grip_z(self):
+        """置き場に立てたはんこを握るときの、手先（gripper_base_link）の高さ。"""
+        return max(self.gripper_z_min, self.stand_tip_z + self.tip_length)
+
+    def over_stand(self):
+        """置き場の真上の姿勢へ行き、そこでの実際の手先の位置と向きを返す。"""
+        self.go_named(self.stand_pose, 'はんこ置き場の上')
+        self.sleep(0.5)
+        return self.pose()
+
+    def take_stamp(self):
+        """置き場に立ててあるはんこを、上からまたいで握り、置き場の上まで持ち上げる。"""
+        self.report('move', 0.0)
+        if self.use_gripper:
+            self.need_effort()
+        top = self.over_stand()
+        x, y, z_top = top.translation.x, top.translation.y, top.translation.z
+        if self.use_gripper:
+            self.send_hand(self.stand_open_deg)
+            self.sleep(1.0)
+        self.check_cancel()
+        lowered = False
+        error = None
+        try:
+            self.report('lower', 0.3)
+            lowered = True
+            # 上下は、いまの実際の向きのまま、まっすぐ（横に振らない）
+            self.move_line(x, y, self.stand_grip_z(), self.stand_speed, '置き場へ下ろす', top.rotation)
+            self.check_cancel()
+            self.report('grip', 0.6)
+            if self.use_gripper:
+                self.send_hand(self.stand_close_deg)   # 1° ずつ閉じる前に、はんこの太さの手前まで閉じておく
+                self.sleep(1.0)
+                self.tighten()
+        except (Abort, Canceled) as e:
+            error = e
+        # 後片付け。失敗しても取り消されても、置き場の上まで持ち上げる
+        self.allow_cancel = False
+        try:
+            if lowered:
+                self.report('lift', 0.8)
+                self.move_line(x, y, z_top, self.stand_speed, '持ち上げ', top.rotation)
+        except Abort as e:
+            error = error or e
+        finally:
+            self.allow_cancel = True
+        if error:
+            raise error
+        self.report('lift', 1.0)
+
+    def return_stamp(self):
+        """握っているはんこを置き場に立てて放し、待機姿勢に戻る。"""
+        self.report('move', 0.0)
+        top = self.over_stand()
+        x, y, z_top = top.translation.x, top.translation.y, top.translation.z
+        self.check_cancel()
+        lowered = False
+        error = None
+        try:
+            self.report('lower', 0.3)
+            lowered = True
+            self.move_line(x, y, self.stand_grip_z(), self.stand_speed, '置き場へ下ろす', top.rotation)
+            self.report('release', 0.6)
+            if self.use_gripper:
+                self.send_hand(self.stand_open_deg)
+                self.sleep(1.0)
+        except (Abort, Canceled) as e:
+            error = e
+        self.allow_cancel = False
+        try:
+            if lowered:
+                self.report('lift', 0.8)
+                self.move_line(x, y, z_top, self.stand_speed, '持ち上げ', top.rotation)
+            self.report('home', 0.9)
+            self.go_named(INIT_POSE, '待機姿勢')
         except Abort as e:
             error = error or e
         finally:

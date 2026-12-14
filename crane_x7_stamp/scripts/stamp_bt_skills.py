@@ -14,6 +14,9 @@ find_field と press_stamp はそのまま残るので、単体で試すとき�
                      アームは使わないので、木では resource="" を付ける
   stamp_card       … find_stamp_field で見つけた欄（target_frame）に はんこを押す。
                      アームを使うので resource は付けない（既定の arm）
+  take_stamp       … はんこを置き場から取る（stamp_tool の take）。アームを使う
+  return_stamp     … はんこを置き場へ戻し、待機姿勢に戻る（stamp_tool の return）。アームを使う
+                     どちらも、サーバが use_stand:=false なら何もせず成功する（はんこは人が持たせたまま）
 
 BT に取り消されたら、呼んでいるアクションも取り消す（押している途中なら、持ち上げてから止まる）。
 """
@@ -27,7 +30,7 @@ from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
-from stamp_skill_msgs.action import FindField, PressStamp
+from stamp_skill_msgs.action import FindField, PressStamp, StampTool
 
 
 class StampBtSkills(Node):
@@ -44,10 +47,13 @@ class StampBtSkills(Node):
         group = ReentrantCallbackGroup()
         self.find_client = ActionClient(self, FindField, 'find_field', callback_group=group)
         self.press_client = ActionClient(self, PressStamp, 'press_stamp', callback_group=group)
+        self.tool_client = ActionClient(self, StampTool, 'stamp_tool', callback_group=group)
         # 取り消しは run の中で見て、呼んでいるアクションへ伝える。stop でやることは無い
         self.skills = [
             SkillServer(self, 'find_stamp_field', self.find_stamp_field, lambda: None),
             SkillServer(self, 'stamp_card', self.stamp_card, lambda: None),
+            SkillServer(self, 'take_stamp', lambda context: self.stamp_tool(context, 'take'), lambda: None),
+            SkillServer(self, 'return_stamp', lambda context: self.stamp_tool(context, 'return'), lambda: None),
         ]
 
     def value(self, name):
@@ -68,6 +74,12 @@ class StampBtSkills(Node):
         ok, result = self.call(context, self.press_client, goal, 'press_stamp')
         if result is not None and result.message:
             self.get_logger().info(f'press_stamp: {result.message}')
+        return ok
+
+    def stamp_tool(self, context, command):
+        ok, result = self.call(context, self.tool_client, StampTool.Goal(command=command), 'stamp_tool')
+        if result is not None and result.message:
+            self.get_logger().info(f'stamp_tool {command}: {result.message}')
         return ok
 
     def call(self, context, client, goal, name):

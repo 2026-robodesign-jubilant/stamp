@@ -7,8 +7,10 @@
                   contact（既定）: press_stamp_contact_server.py。手を真下に向け、紙に当たるまで下ろして止める
                   fixed          : press_stamp_server。指を水平にして、決めた深さまで下ろす（旧版）
 
+  stamp_tool  … contact のときだけ。はんこを置き場から取る・戻す（use_stand:=true のとき。既定は何もしない）
+
 チームの BT（manipulator_BehaviorTreeController の bt_executor）から呼べるように、stamp_bt_skills.py も起動する
-（スキル find_stamp_field・stamp_card。BT を使わないなら bt_skills:=false）。
+（スキル find_stamp_field・stamp_card・take_stamp・return_stamp。BT を使わないなら bt_skills:=false）。
 
 MoveIt（move_group）とロボット（実機なら crane_x7_examples の demo.launch.py、
 シミュレーションなら crane_x7_gazebo）は別に起動しておく。
@@ -64,21 +66,30 @@ def generate_launch_description():
         'press_speed': ('0.02', '下ろす速さ [m/s]'),
         'grip_effort': ('1.2', '押す前に握り直す力 [N·m]'),
         'fake_contact_sec': ('0.0', '試験用：この秒数で当たったことにする（モックの腕で試すとき）'),
+        'stand_tip_z': ('0.01', 'contact のとき、置き場に立てたはんこの印面の高さ（base_link 基準）'),
     }
     args += [DeclareLaunchArgument(n, default_value=v, description=t) for n, (v, t) in contact_args.items()]
     args += [
         DeclareLaunchArgument('press_style', default_value='contact', description='押し方（contact / fixed）'),
         DeclareLaunchArgument('use_gripper', default_value='true',
                               description='contact のとき、押す前に握り直すか（モックの腕では false）'),
+        DeclareLaunchArgument('use_stand', default_value='false',
+                              description='contact のとき、はんこを置き場から取って戻すか（false なら人が持たせたまま）'),
+        DeclareLaunchArgument('stand_pose', default_value='[60.0, -4.0, 0.0, -109.0, 0.0, -66.0, 90.0]',
+                              description='はんこ置き場の真上の姿勢（関節角 7 つ [deg]、指が真下）。置き場はこの手の真下に置く'),
         DeclareLaunchArgument('correct_xy', default_value='true',
                               description='contact のとき、重さによる位置のずれを TF で確かめて直すか'),
+        DeclareLaunchArgument('hold_target', default_value='true',
+                              description='見つけた欄を base_link から見た位置で覚えるか（見つけたあと紙を動かさない前提。'
+                                          '腕が動いて紙が見えなくなっても押せる）'),
         DeclareLaunchArgument('bt_skills', default_value='true',
                               description='チームの BT から呼ぶスキル（find_stamp_field・stamp_card）を起動するか'),
     ]
     contact_params = {n: ParameterValue(LaunchConfiguration(n), value_type=float)
                       for n in list(contact_args) + ['paper_z']}
     contact_params.update({n: ParameterValue(LaunchConfiguration(n), value_type=bool)
-                           for n in ('use_gripper', 'correct_xy')})
+                           for n in ('use_gripper', 'correct_xy', 'use_stand')})
+    contact_params['stand_pose'] = ParameterValue(LaunchConfiguration('stand_pose'), value_type=None)
 
     def style_is(name):
         return IfCondition(PythonExpression(["'", LaunchConfiguration('press_style'), "' == '", name, "'"]))
@@ -113,7 +124,7 @@ def generate_launch_description():
     card = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(
             get_package_share_directory('crane_x7_stamp'), 'launch', 'card_target.launch.py')),
-        launch_arguments={'auto_find': 'false'}.items(),
+        launch_arguments={'auto_find': 'false', 'hold_target': LaunchConfiguration('hold_target')}.items(),
         condition=IfCondition(LaunchConfiguration('use_camera')),
     )
     return LaunchDescription(args + [

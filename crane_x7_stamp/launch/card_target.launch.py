@@ -29,6 +29,10 @@ def generate_launch_description():
                               description='押印欄の位置（台紙の向き、紙の左上から mm）。[0.0, 0.0] なら Claude で探す'),
         DeclareLaunchArgument('auto_find', default_value='true',
                               description='true: カードが止まったら自動で押印欄を探す。false: アクション find_field で呼ばれたときだけ探す'),
+        DeclareLaunchArgument('hold_target', default_value='false',
+                              description='true: find_field で見つけた欄を base_link から見た位置で覚え、紙が見えなくなっても TF を出し続ける'),
+        DeclareLaunchArgument('toward_robot_tol_deg', default_value='60.0',
+                              description='紙がロボット向き（bt/card_toward_robot）とみなす角度の幅 [deg]'),
         DeclareLaunchArgument('print_scale', default_value='1.0',
                               description='カードの印刷の倍率（実際の大きさ ÷ PDF の大きさ。95% に縮んだら 0.95）'),
     ]
@@ -58,6 +62,8 @@ def generate_launch_description():
             'stamp_point_mm': ParameterValue(LaunchConfiguration('stamp_point_mm'), value_type=None),
             'print_scale': ParameterValue(LaunchConfiguration('print_scale'), value_type=float),
             'auto_find': ParameterValue(LaunchConfiguration('auto_find'), value_type=bool),
+            'hold_target': ParameterValue(LaunchConfiguration('hold_target'), value_type=bool),
+            'toward_robot_tol_deg': ParameterValue(LaunchConfiguration('toward_robot_tol_deg'), value_type=float),
         }],
     )
     return LaunchDescription(args + [

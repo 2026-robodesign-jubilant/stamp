@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  紙を見つけて正対し、読み上げ、押印欄があれば はんこを押す。紙が取り除かれるのを待って繰り返す。
+  チームの BT（manipulator_BehaviorTreeController の bt_executor）で動かす木。
+
+  使うスキル（どれも RunSkill。アームを動かさないものは resource="" を付ける）:
+    aruco_follower（arm_skill_server）… watch_pose（待機姿勢へ）・follow_marker（紙に正対する）
+    ocr（ocr_skills の skill_server）  … read_card（読む）・speak_card（読んだ文章を読み上げる）・say_<名前>（決まった言葉）
+    stamp（stamp_skills.launch.py）    … find_stamp_field（押印欄を探す）・stamp_card（押す）
+
+  {card_visible} は外部の変数。card_target_publisher が topic bt/card_visible（std_msgs/Bool）に
+  「紙（ArUco の ID 1〜4）が見えているか」を流している。bt_executor の bool_inputs に card_visible を入れておく。
+-->
+<root BTCPP_format="4" main_tree_to_execute="ReadAndStamp">
+
+  <BehaviorTree ID="ReadAndStamp">
+    <Sequence>
+      <RunSkill action_name="watch_pose"/>
+      <Repeat num_cycles="-1">
+        <Sequence>
+          <SubTree ID="WaitForCard" _autoremap="true"/>
+          <!-- 途中で失敗しても木は終わらせない。ひとこと言って待機姿勢に戻り、次の紙を待つ -->
+          <Fallback>
+            <SubTree ID="HandleCard" _autoremap="true"/>
+            <RunSkill action_name="say_lost" resource=""/>
+            <AlwaysSuccess/>
+          </Fallback>
+          <RunSkill action_name="watch_pose"/>
+          <SubTree ID="WaitForCardRemoved" _autoremap="true"/>
+        </Sequence>
+      </Repeat>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- 紙を 1 枚処理する: 正対する → 読む → 読み上げる → 押印欄があれば押す -->
+  <BehaviorTree ID="HandleCard">
+    <Sequence>
+      <RunSkill action_name="follow_marker"/>
+      <RetryUntilSuccessful num_attempts="2">
+        <RunSkill action_name="read_card" resource=""/>
+      </RetryUntilSuccessful>
+      <RunSkill action_name="speak_card" resource=""/>
+      <!-- 押印欄があれば押す。無ければそう言って終わる（失敗にはしない） -->
+      <IfThenElse>
+        <RunSkill action_name="find_stamp_field" resource=""/>
+        <Sequence>
+          <RunSkill action_name="say_stamp_start" resource=""/>
+          <RunSkill action_name="stamp_card"/>
+          <RunSkill action_name="say_stamp_done" resource=""/>
+        </Sequence>
+        <RunSkill action_name="say_no_field" resource=""/>
+      </IfThenElse>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- 紙が見えるまで待つ（待つ処理には Sleep を入れる。入れないと 1 回の tick の中で回り続ける） -->
+  <BehaviorTree ID="WaitForCard">
+    <RetryUntilSuccessful num_attempts="-1">
+      <Sequence>
+        <Sleep msec="300"/>
+        <ScriptCondition code="card_visible == true"/>
+      </Sequence>
+    </RetryUntilSuccessful>
+  </BehaviorTree>
+
+  <!-- いまの紙が取り除かれるまで待つ（同じ紙を 2 回読まないため） -->
+  <BehaviorTree ID="WaitForCardRemoved">
+    <RetryUntilSuccessful num_attempts="-1">
+      <Sequence>
+        <Sleep msec="300"/>
+        <ScriptCondition code="card_visible == false"/>
+      </Sequence>
+    </RetryUntilSuccessful>
+  </BehaviorTree>
+
+</root>

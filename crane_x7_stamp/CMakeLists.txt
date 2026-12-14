@@ -117,11 +117,14 @@ install(TARGETS
 # 2026 Jubilant: ArUco カードから押印欄を求めて target_0 を出す Python ノード
 install(PROGRAMS
   scripts/card_target_publisher.py
+  scripts/press_stamp_contact_server.py
+  scripts/stamp_bt_skills.py
   DESTINATION lib/${PROJECT_NAME}/
 )
 
 install(DIRECTORY
   launch
+  trees
   DESTINATION share/${PROJECT_NAME}/
 )
 

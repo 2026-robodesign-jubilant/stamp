@@ -18,6 +18,14 @@
 
 card 座標系: 原点は台紙の向きでの紙の左上の角。x は台紙の右向き、y は台紙の下向き、z は紙の裏向き（単位 m、実際の大きさ）。
 
+アームを紙に正対させる側（aruco_follower の follow_marker）のために、紙の中心の TF「card → card_center」も出す。
+こちらは ArUco マーカーと同じ向き（x は台紙の右向き、y は台紙の上向き、z は紙の表からカメラ側へ）なので、
+follow_marker の marker_frame にそのまま渡せる（面内の向きは center_yaw_deg で回せる）。
+
+BT（manipulator_BehaviorTreeController）の木が「紙が置かれた・取り除かれた」を見られるように、
+カードが見えているかを topic bt/card_visible（std_msgs/Bool、0.5 秒ごと）に流す。
+bt_executor の bool_inputs に card_visible を入れると、木の中で {card_visible} として使える。
+
 BT などから呼ぶときは auto_find:=false にして、アクション find_field（stamp_skill_msgs/action/FindField）で
 「押印欄（stamp）」か「署名欄（signature）」を探させる。呼ばれたときだけ Claude に問い合わせ、見つけた欄を
 target_frame の TF として出し、base_frame から見た位置を結果で返す。
@@ -32,6 +40,7 @@ Claude を使わずに試すときは、押印欄の位置をパラメータ sta
 """
 
 import base64
+import math
 import threading
 import time
 
@@ -46,6 +55,7 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import Bool
 from stamp_skill_msgs.action import FindField
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
@@ -66,6 +76,7 @@ MARKER_IDS = [1, 2, 3, 4]
 STILL_PX = 5        # 前の画像からこれ以下しか動いていなければ「止まっている」（px）
 STILL_SEC = 1.0     # 止まった状態がこの秒数続いたら押印欄を探す
 LOST_SEC = 3.0      # カードがこの秒数見えなければ、別のカードになったとみなして押印欄を忘れる
+VISIBLE_SEC = 1.0   # 最後に見えてからこの秒数までは「見えている」（bt/card_visible）
 
 # Claude に見せる画像の細かさ。1 mm = 4 px で、読む向き（A5 縦）にすると 594 × 840 px。
 # 大きすぎる画像は Claude の側で縮められて座標がずれるので、長い辺を 1000 px 以下にしている
@@ -139,8 +150,15 @@ class CardTargetPublisher(Node):
         # false: アクション find_field で呼ばれたときだけ探す（BT から使うとき）
         self.declare_parameter('auto_find', True)
         self.declare_parameter('base_frame', 'base_link')       # find_field の結果の位置をどこから見て返すか
+        # 紙の中心の TF（マーカーと同じ向き。正対する側が使う）。空なら出さない
+        self.declare_parameter('center_frame', 'card_center')
+        self.declare_parameter('center_yaw_deg', 0.0)           # card_center を紙の面内で回す角度
 
         self.card_frame = self.get_parameter('card_frame').value
+        self.center_frame = self.get_parameter('center_frame').value
+        # x 軸まわりに 180°（y と z を裏返す）のあと、z 軸まわりに center_yaw_deg
+        half = math.radians(float(self.get_parameter('center_yaw_deg').value)) / 2
+        self.center_quat = (math.cos(half), -math.sin(half), 0.0, 0.0)   # (x, y, z, w)
         self.target_frame = self.get_parameter('target_frame').value
         manual = list(self.get_parameter('stamp_point_mm').value)
         self.manual_point = manual if any(v != 0.0 for v in manual) else None
@@ -189,12 +207,18 @@ class CardTargetPublisher(Node):
             callback_group=group)
         self.create_subscription(
             Image, self.get_parameter('image_topic').value, self.on_image, 10, callback_group=group)
+        self.visible_pub = self.create_publisher(Bool, 'bt/card_visible', 10)
+        self.create_timer(0.5, self.publish_visible, callback_group=group)
         self.find_server = ActionServer(
             self, FindField, 'find_field', self.on_find_field,
             cancel_callback=lambda _: CancelResponse.ACCEPT, callback_group=group)
         mode = f'手動で {self.manual_point} mm' if self.manual_point else 'Claude で探す'
         when = 'カードが止まったら自動で' if self.auto_find else 'find_field で呼ばれたら'
         self.get_logger().info(f'カードを待っています（押印欄: {mode}、{when}）')
+
+    def publish_visible(self):
+        seen = self.last_seen is not None and time.monotonic() - self.last_seen < VISIBLE_SEC
+        self.visible_pub.publish(Bool(data=seen))
 
     def on_camera_info(self, msg):
         if self.camera_matrix is None:
@@ -267,6 +291,16 @@ class CardTargetPublisher(Node):
         t.transform.rotation.x, t.transform.rotation.y = float(qx), float(qy)
         t.transform.rotation.z, t.transform.rotation.w = float(qz), float(qw)
         transforms = [t]
+        if self.center_frame:
+            c = TransformStamped()
+            c.header.stamp = header.stamp
+            c.header.frame_id = self.card_frame
+            c.child_frame_id = self.center_frame
+            c.transform.translation.x = SHEET_W / 2 * self.scale / 1000.0
+            c.transform.translation.y = SHEET_H / 2 * self.scale / 1000.0
+            (c.transform.rotation.x, c.transform.rotation.y,
+             c.transform.rotation.z, c.transform.rotation.w) = self.center_quat
+            transforms.append(c)
         if self.field_mm is not None:
             # 押印欄はカードに貼り付いているので、card からの位置は変わらない。
             # card と同じ時刻で出すことで、カードが見えている間だけ target_0 が新しくなる

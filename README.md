@@ -66,7 +66,7 @@ ros2 launch crane_x7_stamp press_the_stamp_tf.launch.py stamp_below_grip:=0.05 p
 
 | フォルダ | 内容 |
 |---|---|
-| `crane_x7_stamp/` | ROS 2 パッケージ。押す動作（`press_the_stamp_tf`・`press_stamp_server`）、カードの押印欄を求めるノード（`card_target_publisher.py`）、launch |
+| `crane_x7_stamp/` | ROS 2 パッケージ。押す動作（`press_the_stamp_tf`・`press_stamp_contact_server.py`・`press_stamp_server`）、カードの押印欄を求めるノード（`card_target_publisher.py`）、チームの BT から呼ぶスキル（`stamp_bt_skills.py`）と木（`trees/`）、launch |
 | `stamp_skill_msgs/` | BT などから呼ぶアクションの定義（`FindField`・`PressStamp`） |
 | `tools/` | ROS なしで使う道具（Web カメラのテスト画面、Web カメラを ROS に流すノード） |
 
@@ -77,7 +77,7 @@ ros2 launch crane_x7_stamp press_the_stamp_tf.launch.py stamp_below_grip:=0.05 p
 | アクション | 型 | すること |
 |---|---|---|
 | `find_field` | `stamp_skill_msgs/action/FindField` | カードが止まって見えるまで待ち、Claude で欄（`field_type` が `stamp` なら押印欄、`signature` なら署名欄）を探して `target_0` の TF を出す。`base_link` から見た位置・カード上の mm・欄のラベルを返す |
-| `press_stamp` | `stamp_skill_msgs/action/PressStamp` | `target_frame` の位置に、印面の真上 → 真下に押す → 止める → 持ち上げる → 待機姿勢。目標の位置は動き出す前に 1 回だけ読むので、手先のカメラからカードが見えなくなっても押せる |
+| `press_stamp` | `stamp_skill_msgs/action/PressStamp` | `target_frame` の位置に、印面の真上 → 紙に当たるまで下ろす → 押し込む → 止める → 持ち上げる → 待機姿勢。目標の位置は動き出す前に 1 回だけ読むので、手先のカメラからカードが見えなくなっても押せる |
 
 どちらも失敗したら abort し、取り消し（cancel）に応じます。
 
@@ -93,7 +93,69 @@ ros2 action send_goal /press_stamp stamp_skill_msgs/action/PressStamp "{target_f
 ros2 launch crane_x7_stamp stamp_skills.launch.py use_camera:=false use_fixed_target:=true paper_z:=0.05
 ```
 
-2026-11-30 にロボット無し（`use_mock_components:=true`）で確認：`press_stamp` が最後まで成功・動作中の取り消し・目標の TF が無いときの abort、`find_field` が合成画像で真の位置と 1 mm 以内。
+### 押し方（press_style）
+
+`press_stamp` のサーバは 2 つあり、`stamp_skills.launch.py` の `press_style` で選びます。
+
+| `press_style` | サーバ | 押し方 |
+|---|---|---|
+| `contact`（既定） | `press_stamp_contact_server.py` | 手を真下に向け、はんこを指と同じ向き（ペン持ち）に握る。**紙に当たるまで下ろし**、当たったら止めて、決めた量だけ押し込む。紙の高さが少し違っても合う |
+| `fixed` | `press_stamp_server` | 指を水平にして、決めた深さ（`press_depth`）まで下ろす（旧版） |
+
+`contact` の流れ：握り直す → 手を真下に向けた姿勢 → 印面を欄の真上へ（重さで腕が垂れるぶんを TF で確かめて直す）→ 毎秒 20 mm で下ろす → 肩と手首の力（effort）の変化で当たりを検出して止める → 指令を 8 mm 下げて押し込む → 1 秒待つ → 持ち上げる → 待機姿勢 → 握りを少し緩める。
+
+| 名前 | 既定値 | 意味 |
+|---|---|---|
+| `tip_length` | 0.098 | `crane_x7_gripper_base_link` から印面までの距離 [m] |
+| `tip_x`、`tip_y` | 0.0 | 印面の中心の横ずれ [m]（`crane_x7_gripper_base_link` の x・y）。実際に押した位置のずれを測って入れる |
+| `paper_z` | 0.0 | 紙の表面の高さ [m]（`base_link` 基準） |
+| `hover_height` | 0.05 | 下ろし始める前に印面を止める、紙からの高さ [m] |
+| `press_speed` | 0.02 | 下ろす速さ [m/s] |
+| `overpush` | 0.008 | 当たってから指令をさらに下げる距離 [m]（押す強さ） |
+| `grip_effort` | 1.2 | 押す前に握り直す力 [N·m] |
+| `use_gripper` | true | 押す前に握り直すか（モックの腕では false） |
+| `correct_xy` | true | 重さによる位置のずれを TF で確かめて直すか |
+| `fake_contact_sec` | 0.0 | 試験用。この秒数で当たったことにする（力が出ないモックの腕で試すとき） |
+
+2026-12-07 に実機で、この押し方（当たるまで下ろす → 8 mm 押し込む → 1 秒）で机の上の紙にくっきり押せることを確認しました（サーバにまとめる前のスクリプトで）。サーバにまとめた版は、2026-12-14 にモックの腕（`use_gripper:=false fake_contact_sec:=1.5`）で 最後まで成功・寄せている途中の取り消し・目標の TF が無いときの abort を確認しています。
+
+## チームの BT から呼ぶ（RunSkill）
+
+チームの BT（[manipulator_BehaviorTreeController](https://github.com/2026-robodesign-jubilant/manipulator_BehaviorTreeController) の `bt_executor`）のスキルは、引数なしの `RunSkill` アクション 1 種類です。`stamp_skills.launch.py` は `stamp_bt_skills.py` も起動し（`bt_skills:=false` で止められる）、上の 2 つのアクションを、パラメータで決めた引数で呼ぶスキルにします。木からは `<RunSkill action_name="スキル名"/>` で呼びます。
+
+| スキル名 | やること | 木での `resource` | 主なパラメータ |
+|---|---|---|---|
+| `find_stamp_field` | `find_field` を呼び、カードの押印欄を Claude で探して `target_0` の TF を出させる。欄が無い・カードが止まって見えないときは失敗 | `""`（アームを使わない） | `field_type`（stamp）、`find_timeout`（10.0） |
+| `stamp_card` | `press_stamp` を呼び、見つけた欄に押す | 既定（`arm`） | `target_frame`（target_0）、`press_depth`・`velocity_scale`（0 ならサーバの既定値） |
+
+BT に取り消されたら、呼んでいるアクションも取り消します（押している途中なら、持ち上げてから止まります）。
+
+`card_target_publisher.py` は、BT とアームの側のために次の 2 つも出します。
+
+- **topic `bt/card_visible`**（`std_msgs/Bool`、0.5 秒ごと）：カード（ArUco の ID 1〜4）が見えているか。`bt_executor` の `bool_inputs` に `card_visible` を入れると、木の中で `{card_visible}` として使えます（紙が置かれるのを待つ・取り除かれるのを待つ）。
+- **TF `card → card_center`**：紙の中心。ArUco マーカーと同じ向き（z が紙の表からカメラ側）なので、アームを正対させるスキル（aruco_follower の `follow_marker`）の `marker_frame` にそのまま渡せます。面内の向きは `center_yaw_deg` で回せます。
+
+[`crane_x7_stamp/trees/read_and_stamp.xml`](crane_x7_stamp/trees/read_and_stamp.xml) は「紙を待つ → 正対 → 読む → 読み上げる → 押印欄を探す → あれば押す → 待機姿勢 → 紙が取り除かれるのを待つ」を繰り返す木です。アームのスキル（aruco_follower の `watch_pose`・`follow_marker`）と OCR のスキル（ocr リポジトリの `read_card`・`speak_card`・`say_<名前>`）も使います。
+
+```bash
+# スキルのサーバ（アーム・OCR・はんこ）を起動してから
+ros2 launch crane_x7_stamp read_and_stamp_bt.launch.py
+
+# スキルを 1 つだけ試す（Ctrl-C で取り消せる）
+ros2 action send_goal /find_stamp_field manipulator_bt_msgs/action/RunSkill "{}" --feedback
+ros2 action send_goal /stamp_card manipulator_bt_msgs/action/RunSkill "{}" --feedback
+```
+
+2026-12-14 に、この木を `bt_executor` で確認しました。腕はモック（`use_mock_components:=true`、`use_gripper:=false fake_contact_sec:=1.5`）、アームのスキルは代役、Claude と VOICEVOX は本物、カメラは「カードを真上から撮った画像」を流す代役です。
+
+- 紙を待つ → 正対 → 読む（約 8 秒）→ 読み上げる（約 40 秒）→ 押印欄を探す（約 3 秒）→ 「はんこを押します」→ 押す（約 14 秒）→ 「押しました」→ 待機姿勢、まで 1 周
+- 紙を取り除いて置き直すと、2 周目に入る
+- 読み上げの途中で BT を止めると、スキルが取り消される
+- 読むのに失敗したとき（API キーが間違っていた）は、「あれ、どこだっけ」と言って待機姿勢に戻り、紙が置き直されるのを待つ
+
+実機と、本物のアームのスキル（`follow_marker`）との組み合わせは、まだ確認していません。
+
+2026-11-30 にロボット無し（`use_mock_components:=true`）で確認（`press_style:=fixed` のサーバ）：`press_stamp` が最後まで成功・動作中の取り消し・目標の TF が無いときの abort、`find_field` が合成画像で真の位置と 1 mm 以内。
 
 ## ArUco カードの押印欄を押す（card_target_publisher）
 

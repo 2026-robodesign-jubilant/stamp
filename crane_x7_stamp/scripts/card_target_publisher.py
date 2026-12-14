@@ -18,9 +18,16 @@
 
 card 座標系: 原点は台紙の向きでの紙の左上の角。x は台紙の右向き、y は台紙の下向き、z は紙の裏向き（単位 m、実際の大きさ）。
 
-アームを紙に正対させる側（aruco_follower の follow_marker）のために、紙の中心の TF「card → card_center」も出す。
-こちらは ArUco マーカーと同じ向き（x は台紙の右向き、y は台紙の上向き、z は紙の表からカメラ側へ）なので、
-follow_marker の marker_frame にそのまま渡せる（面内の向きは center_yaw_deg で回せる）。
+アームを紙に正対させる側（aruco_follower の follow_marker）のために、次の 2 つの TF も出す。
+  card → card_center      … 紙の中心。ArUco マーカーと同じ向き（x は台紙の右向き、y は台紙の上向き、z は紙の表からカメラ側へ）
+  card_center → card_view … follow_marker の marker_frame に渡す点。手先をここに正対させると、
+                            カメラが紙の中心の真上に来て、紙の長い辺が画像の横になる
+follow_marker は「手先」を marker_frame の真上に持っていくが、カメラは手先から数 cm ずれて付いている。
+card_center にそのまま正対すると、紙が画面の中心から外れ、長い辺が画像の縦に来て、マーカーが 4 つ入りきらない。
+そこで card_view は、card_center を面内で view_yaw_deg（既定 90°）回し、カメラの取り付け位置（camera_offset）の
+ぶんだけずらしてある（follow_marker の approach_yaw が既定の -90° のときの向き）。
+紙の四隅まで画面に入れるには、follow_marker の hover_offset を 0.30 m くらいにする（D435 の場合）。
+文字を読むには、この高さだと 640x480 では粗いので、カメラの画像は 1280x720 で流す。
 
 BT（manipulator_BehaviorTreeController）の木が「紙が置かれた・取り除かれた」を見られるように、
 カードが見えているかを topic bt/card_visible（std_msgs/Bool、0.5 秒ごと）に流す。
@@ -150,15 +157,24 @@ class CardTargetPublisher(Node):
         # false: アクション find_field で呼ばれたときだけ探す（BT から使うとき）
         self.declare_parameter('auto_find', True)
         self.declare_parameter('base_frame', 'base_link')       # find_field の結果の位置をどこから見て返すか
-        # 紙の中心の TF（マーカーと同じ向き。正対する側が使う）。空なら出さない
+        # 紙の中心の TF（マーカーと同じ向き）。空なら card_center も card_view も出さない
         self.declare_parameter('center_frame', 'card_center')
-        self.declare_parameter('center_yaw_deg', 0.0)           # card_center を紙の面内で回す角度
+        # アームを正対させる点の TF（follow_marker の marker_frame に渡す）。空なら出さない
+        self.declare_parameter('view_frame', 'card_view')
+        self.declare_parameter('view_yaw_deg', 90.0)            # card_view を紙の面内で回す角度（90 で紙の長い辺が画像の横）
+        # カメラの取り付け位置（crane_x7_gripper_base_link から見たカメラの x, y [m]）。card_view をこのぶんずらす
+        self.declare_parameter('camera_offset', [0.0325, 0.0445])
 
         self.card_frame = self.get_parameter('card_frame').value
         self.center_frame = self.get_parameter('center_frame').value
-        # x 軸まわりに 180°（y と z を裏返す）のあと、z 軸まわりに center_yaw_deg
-        half = math.radians(float(self.get_parameter('center_yaw_deg').value)) / 2
-        self.center_quat = (math.cos(half), -math.sin(half), 0.0, 0.0)   # (x, y, z, w)
+        self.view_frame = self.get_parameter('view_frame').value
+        # card_view の座標で見ると、手先が原点の真上にあるとき、カメラは (取り付けの y, 取り付けの x) にある
+        # （follow_marker の approach_yaw が -90° のとき）。その逆だけずらすと、カメラが紙の中心の真上に来る
+        yaw = math.radians(float(self.get_parameter('view_yaw_deg').value))
+        mount_x, mount_y = (float(v) for v in self.get_parameter('camera_offset').value)
+        a, b = -mount_y, -mount_x
+        self.view_xy = (a * math.cos(yaw) - b * math.sin(yaw), a * math.sin(yaw) + b * math.cos(yaw))
+        self.view_quat = (0.0, 0.0, math.sin(yaw / 2), math.cos(yaw / 2))   # (x, y, z, w)
         self.target_frame = self.get_parameter('target_frame').value
         manual = list(self.get_parameter('stamp_point_mm').value)
         self.manual_point = manual if any(v != 0.0 for v in manual) else None
@@ -298,9 +314,18 @@ class CardTargetPublisher(Node):
             c.child_frame_id = self.center_frame
             c.transform.translation.x = SHEET_W / 2 * self.scale / 1000.0
             c.transform.translation.y = SHEET_H / 2 * self.scale / 1000.0
-            (c.transform.rotation.x, c.transform.rotation.y,
-             c.transform.rotation.z, c.transform.rotation.w) = self.center_quat
+            c.transform.rotation.x = 1.0    # x 軸まわりに 180°（y と z を裏返す）
+            c.transform.rotation.w = 0.0
             transforms.append(c)
+            if self.view_frame:
+                v = TransformStamped()
+                v.header.stamp = header.stamp
+                v.header.frame_id = self.center_frame
+                v.child_frame_id = self.view_frame
+                v.transform.translation.x, v.transform.translation.y = self.view_xy
+                (v.transform.rotation.x, v.transform.rotation.y,
+                 v.transform.rotation.z, v.transform.rotation.w) = self.view_quat
+                transforms.append(v)
         if self.field_mm is not None:
             # 押印欄はカードに貼り付いているので、card からの位置は変わらない。
             # card と同じ時刻で出すことで、カードが見えている間だけ target_0 が新しくなる

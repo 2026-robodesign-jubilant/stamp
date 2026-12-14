@@ -133,7 +133,17 @@ BT に取り消されたら、呼んでいるアクションも取り消しま�
 `card_target_publisher.py` は、BT とアームの側のために次の 2 つも出します。
 
 - **topic `bt/card_visible`**（`std_msgs/Bool`、0.5 秒ごと）：カード（ArUco の ID 1〜4）が見えているか。`bt_executor` の `bool_inputs` に `card_visible` を入れると、木の中で `{card_visible}` として使えます（紙が置かれるのを待つ・取り除かれるのを待つ）。
-- **TF `card → card_center`**：紙の中心。ArUco マーカーと同じ向き（z が紙の表からカメラ側）なので、アームを正対させるスキル（aruco_follower の `follow_marker`）の `marker_frame` にそのまま渡せます。面内の向きは `center_yaw_deg` で回せます。
+- **TF `card_center`**：紙の中心。ArUco マーカーと同じ向き（x が台紙の右、y が台紙の上、z が紙の表からカメラ側）。
+- **TF `card_view`**：アームを正対させるスキル（aruco_follower の `follow_marker`）の `marker_frame` に渡す点。`follow_marker` は「手先」をマーカーの真上に持っていきますが、カメラは手先から数 cm ずれて付いています。`card_center` にそのまま正対すると、紙が画面の中心から外れ、長い辺が画像の縦に来て、マーカーが 4 つ入りきりません。`card_view` は、`card_center` を面内で 90° 回し（`view_yaw_deg`）、カメラの取り付け位置（`camera_offset`、既定 [0.0325, 0.0445] m）のぶんずらしてあるので、手先をここに正対させると、カメラが紙の中心の真上に来て、紙の長い辺が画像の横になります。
+
+アームの側は、次の設定で起動します（`follow_marker` の `approach_yaw` は既定の -90° のまま）。
+
+| `arm_skill_server` のパラメータ | 値 | 理由 |
+|---|---|---|
+| `marker_frame` | `card_view` | 上のとおり |
+| `hover_offset` | 0.30 | 0.25 だと、640x480 の D435 では紙の四隅のマーカーが画面の端ぎりぎりになる |
+
+腕のカメラの画像は **1280x720** で流します。640x480 だと、この高さ（紙から約 27 cm）では小さい文字がつぶれて、ocr の `read_card` が読めません（2026-12-14 の机上テスト：640x480 は読めない箇所が 4 つで失敗、1280x720 は 1 つで成功）。
 
 [`crane_x7_stamp/trees/read_and_stamp.xml`](crane_x7_stamp/trees/read_and_stamp.xml) は「紙を待つ → 正対 → 読む → 読み上げる → 押印欄を探す → あれば押す → 待機姿勢 → 紙が取り除かれるのを待つ」を繰り返す木です。アームのスキル（aruco_follower の `watch_pose`・`follow_marker`）と OCR のスキル（ocr リポジトリの `read_card`・`speak_card`・`say_<名前>`）も使います。
 

@@ -5,6 +5,8 @@
 
   使うスキル（どれも RunSkill。アームを動かさないものは resource="" を付ける）:
     aruco_follower（arm_skill_server）… watch_pose（待機姿勢へ）・follow_marker（紙に正対する）
+                                         ※ arm_skill_server は marker_frame:=card_view、hover_offset:=0.30 で起動する
+                                           （card_target_publisher.py の説明を参照）。カメラの画像は 1280x720
     ocr（ocr_skills の skill_server）  … read_card（読む）・speak_card（読んだ文章を読み上げる）・say_<名前>（決まった言葉）
     stamp（stamp_skills.launch.py）    … find_stamp_field（押印欄を探す）・stamp_card（押す）
 

@@ -13,7 +13,8 @@
   - 押す直前に握り直し（力が grip_effort を超えるまで 1° ずつ閉じる）、終わったら少し緩める。
 
 はんこ置き場を使うとき（use_stand:=true）は、アクション stamp_tool で はんこを取る（take）・戻す（return）。
-置き場は「stand_pose の姿勢にしたときの手の真下」。はんこは印面を下にして立てておく（2026-12-14 時点で実機は未確認）。
+置き場は「stand_pose の姿勢にしたときの手の真下」の机の上。はんこは印面を下にして立てておく（2026-12-14 時点で実機は未確認）。
+return は机に当たるまで下ろしてから放す。take は手首の実際の高さを見ながら握る高さまで下ろす。
 use_stand:=false（既定）のときは、stamp_tool は何もせずに成功する（はんこは人が持たせたまま）。
 
 MoveIt（move_group）とロボットは別に起動しておく。move_group とはアクションとサービスで話すので、
@@ -132,10 +133,11 @@ class PressStampContactServer(Node):
         self.use_stand = d('use_stand', False).value       # false なら take / return は何もせず成功する
         # 置き場の真上の姿勢 [deg]。既定は「押す前の姿勢」を根元で 60° 左へ回したもの。置き場はこの手の真下に置く
         self.stand_pose = [float(v) for v in d('stand_pose', [60.0, -4.0, 0.0, -109.0, 0.0, -66.0, 90.0]).value]
-        self.stand_tip_z = d('stand_tip_z', 0.01).value    # 置き場に立てたはんこの印面の高さ [m]（base_frame）
+        self.stand_tip_z = d('stand_tip_z', 0.0).value     # 置き場に立てたはんこの印面の高さ [m]（base_frame。机に直に立てるなら 0）
+        self.stand_wrist_z = None    # return で机に着いたときの手首の高さ。次の take はこの高さで握る
         self.stand_open_deg = d('stand_open_deg', 30.0).value   # はんこをまたぐときの指の開き [deg]
         self.stand_close_deg = d('stand_close_deg', 8.0).value  # 握る前にここまで閉じる [deg]（はんこの太さより少し開いた角度）
-        self.stand_speed = d('stand_speed', 0.03).value    # 置き場で上下する速さ [m/s]
+        self.stand_speed = d('stand_speed', 0.03).value    # 置き場から持ち上げる速さ [m/s]（下ろす速さは press_speed）
         # 目標の TF がこれより古ければ「見えていない」として押さない [s]
         self.max_target_age = d('max_target_age', 10.0).value
         # 試験用：下ろし始めてからこの秒数で「当たった」ことにする（モックの腕には力が無いため）。0 なら使わない
@@ -511,17 +513,20 @@ class PressStampContactServer(Node):
             return
         raise Abort(f'{label}へ動けませんでした（{code}）')
 
-    def descend(self, cx, cy, hover_z, speed):
-        """当たるまでまっすぐ下ろす。当たったら止めて (高さ, 理由, 秒) を返す。当たらなければ None。"""
-        z_end = max(self.gripper_z_min, self.paper_z + self.tip_length - self.search_below)
+    def descend(self, cx, cy, hover_z, speed, z_end=None, orientation=DOWN_Q, stop_z=None, allow_fake=True,
+                label='押し下げ'):
+        """当たるまでまっすぐ下ろす。当たったら止めて (高さ, 理由, 秒) を返す。当たらなければ None。
+        stop_z を渡すと、手首の実際の高さがそこまで下がったところでも止める（理由は '高さ'）。"""
+        if z_end is None:
+            z_end = max(self.gripper_z_min, self.paper_z + self.tip_length - self.search_below)
         # 新しい軌道は「いまの実際の姿勢」から始まるので、最初の 5 mm で指令の位置へ戻し、あとは真下へ
         z_first = min(hover_z, self.pose().translation.z) - 0.005
         if z_first <= z_end:
             raise Abort('下ろし始めの高さが低すぎます（hover_height を確かめてください）')
-        traj = self.plan_line([(cx, cy, z_first), (cx, cy, z_end)], speed, '押し下げ')
+        traj = self.plan_line([(cx, cy, z_first), (cx, cy, z_end)], speed, label, orientation)
         dur = duration(traj)
         min_drop, moving_drop = 0.33 * speed * WINDOW, 0.6 * speed * WINDOW
-        gh = self.start_traj(traj, '押し下げ')
+        gh = self.start_traj(traj, label)
         rf = gh.get_result_async()
         t0 = time.time()
         hist = deque()
@@ -538,6 +543,11 @@ class PressStampContactServer(Node):
             try:
                 z = self.buf.lookup_transform(self.base_frame, LINK, Time()).transform.translation.z
             except Exception:  # noqa: BLE001
+                continue
+            if stop_z is not None and z <= stop_z and contact is None and not stopped:
+                contact = (z, '高さ', el)
+                stopped = True
+                self.stop_traj()
                 continue
             hist.append((now, z))
             while hist and now - hist[0][0] > WINDOW:
@@ -562,7 +572,7 @@ class PressStampContactServer(Node):
                         why = f'手首の力 {w_base:+.2f} → {w_now:+.2f}'
                 if why is None and full and drop < min_drop and el < dur - IGNORE_END:
                     why = '高さが止まった'
-            if why is None and contact is None and 0 < self.fake_contact_sec < el:
+            if allow_fake and why is None and contact is None and 0 < self.fake_contact_sec < el:
                 why = '試験用'
             if why and contact is None and not stopped:
                 contact = (z, why, el)
@@ -653,7 +663,10 @@ class PressStampContactServer(Node):
 
     # --- はんこ置き場（stamp_tool） ---
     def stand_grip_z(self):
-        """置き場に立てたはんこを握るときの、手先（gripper_base_link）の高さ。"""
+        """置き場に立てたはんこを握るときの、手先（gripper_base_link）の実際の高さ。
+        前に return で置いたときの高さを覚えていれば、それを使う（はんこの同じ位置を握り直すため）。"""
+        if self.stand_wrist_z is not None:
+            return max(self.gripper_z_min, self.stand_wrist_z + 0.002)
         return max(self.gripper_z_min, self.stand_tip_z + self.tip_length)
 
     def over_stand(self):
@@ -665,8 +678,7 @@ class PressStampContactServer(Node):
     def take_stamp(self):
         """置き場に立ててあるはんこを、上からまたいで握り、置き場の上まで持ち上げる。"""
         self.report('move', 0.0)
-        if self.use_gripper:
-            self.need_effort()
+        self.need_effort()
         top = self.over_stand()
         x, y, z_top = top.translation.x, top.translation.y, top.translation.z
         if self.use_gripper:
@@ -678,8 +690,17 @@ class PressStampContactServer(Node):
         try:
             self.report('lower', 0.3)
             lowered = True
-            # 上下は、いまの実際の向きのまま、まっすぐ（横に振らない）
-            self.move_line(x, y, self.stand_grip_z(), self.stand_speed, '置き場へ下ろす', top.rotation)
+            z_grip = self.stand_grip_z()
+            # 上下は、いまの実際の向きのまま、まっすぐ（横に振らない）。腕は重さで指令より下がるので、
+            # 指令は握る高さより下まで出しておき、手首の実際の高さが届いたところで止める
+            hit = self.descend(x, y, z_top, self.press_speed, z_end=max(self.gripper_z_min, z_grip - 0.02),
+                               orientation=top.rotation, stop_z=z_grip + 0.005, allow_fake=False,
+                               label='置き場へ下ろす')
+            if hit is not None and hit[1] != '高さ':
+                raise Abort(f'置き場へ下ろす途中で何かに当たりました（{hit[1]}）。はんこの位置を確かめてください')
+            self.sleep(0.5)
+            self.get_logger().info(
+                f'握る高さ: 手首 {self.pose().translation.z:.4f} m（目標 {z_grip:.4f} m）')
             self.check_cancel()
             self.report('grip', 0.6)
             if self.use_gripper:
@@ -703,8 +724,9 @@ class PressStampContactServer(Node):
         self.report('lift', 1.0)
 
     def return_stamp(self):
-        """握っているはんこを置き場に立てて放し、待機姿勢に戻る。"""
+        """握っているはんこを、机に当たるまで下ろして置き場に立て、放して待機姿勢に戻る。"""
         self.report('move', 0.0)
+        self.need_effort()
         top = self.over_stand()
         x, y, z_top = top.translation.x, top.translation.y, top.translation.z
         self.check_cancel()
@@ -713,7 +735,20 @@ class PressStampContactServer(Node):
         try:
             self.report('lower', 0.3)
             lowered = True
-            self.move_line(x, y, self.stand_grip_z(), self.stand_speed, '置き場へ下ろす', top.rotation)
+            z_end = max(self.gripper_z_min, self.stand_tip_z + self.tip_length - self.search_below)
+            hit = self.descend(x, y, z_top, self.press_speed, z_end=z_end, orientation=top.rotation,
+                               label='置き場へ下ろす')
+            self.sleep(0.5)
+            now = self.pose()
+            if hit is None:
+                self.get_logger().warn(
+                    f'机に当たった手応えがないまま下まで来ました（手首 {now.translation.z:.4f} m）。ここで放します')
+            else:
+                self.get_logger().info(
+                    f'机に着きました（{hit[1]}、{hit[2]:.1f} 秒）: 手首 ({now.translation.x:.3f}, '
+                    f'{now.translation.y:.3f}, {now.translation.z:.4f}) m')
+                if hit[1] != '試験用':
+                    self.stand_wrist_z = now.translation.z   # 次に取るときは、この高さで握る
             self.report('release', 0.6)
             if self.use_gripper:
                 self.send_hand(self.stand_open_deg)

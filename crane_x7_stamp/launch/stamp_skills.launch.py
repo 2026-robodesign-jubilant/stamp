@@ -66,7 +66,7 @@ def generate_launch_description():
         'press_speed': ('0.02', '下ろす速さ [m/s]'),
         'grip_effort': ('1.2', '押す前に握り直す力 [N·m]'),
         'fake_contact_sec': ('0.0', '試験用：この秒数で当たったことにする（モックの腕で試すとき）'),
-        'stand_tip_z': ('0.01', 'contact のとき、置き場に立てたはんこの印面の高さ（base_link 基準）'),
+        'stand_tip_z': ('0.0', 'contact のとき、置き場に立てたはんこの印面の高さ（base_link 基準。机に直に立てるなら 0）'),
     }
     args += [DeclareLaunchArgument(n, default_value=v, description=t) for n, (v, t) in contact_args.items()]
     args += [

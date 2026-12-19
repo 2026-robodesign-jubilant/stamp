@@ -25,6 +25,15 @@ rosdep install -r -y -i --from-paths src --rosdistro jazzy
 colcon build --symlink-install
 ```
 
+チームの BT から呼ぶスキル（下の「チームの BT から呼ぶ」）も試すときは、`git clone` の 2 行の代わりに、
+[`stamp.repos`](stamp.repos) でチームと同じコミットの crane_x7 と `manipulator_BehaviorTreeController` を取り込みます。
+
+```bash
+cd ~/ros2/stamp_ws/src
+git clone https://github.com/2026-robodesign-jubilant/stamp.git crane_x7_stamp
+vcs import . < crane_x7_stamp/stamp.repos
+```
+
 ## Gazebo で固定座標に押しに行く
 
 端末 1:
@@ -117,6 +126,7 @@ ros2 launch crane_x7_stamp stamp_skills.launch.py use_camera:=false use_fixed_ta
 | `grip_effort` | 1.2 | 押す前に握り直す力 [N·m] |
 | `use_gripper` | true | 押す前に握り直すか（モックの腕では false） |
 | `correct_xy` | true | 重さによる位置のずれを TF で確かめて直すか |
+| `init_pose` | [0, 85, 0, -154, 0, -50, 90] | 押し終わったとき・はんこを戻したときに戻る待機姿勢（関節角 7 つ [deg]） |
 | `fake_contact_sec` | 0.0 | 試験用。この秒数で当たったことにする（力が出ないモックの腕で試すとき） |
 
 2026-12-07 に実機で、この押し方（当たるまで下ろす → 8 mm 押し込む → 1 秒）で机の上の紙にくっきり押せることを確認しました（サーバにまとめる前のスクリプトで）。サーバにまとめた版は、2026-12-14 にモックの腕（`use_gripper:=false fake_contact_sec:=1.5`）で 最後まで成功・寄せている途中の取り消し・目標の TF が無いときの abort を確認しています。
@@ -154,6 +164,22 @@ ros2 launch crane_x7_stamp stamp_skills.launch.py use_camera:=false use_fixed_ta
 | `return_stamp` | `stamp_tool` の `return` を呼び、はんこを置き場へ戻して待機姿勢に戻る。`use_stand:=false` なら何もせず成功 | 既定（`arm`） | 同上 |
 
 BT に取り消されたら、呼んでいるアクションも取り消します（押している途中なら、持ち上げてから止まります）。
+
+### チームの構成で起動するとき
+
+チームの launch（robodesign2026_jubilant の `jubilant_bringup`）では、ロボット・move_group・D435 は別に起動してあり、
+カメラの TF は URDF（`use_d435:=true`）とカメラのドライバが出します。`stamp_skills.launch.py` には次を渡します。
+
+| 引数 | 値 | 理由 |
+|---|---|---|
+| `publish_mount` | `false` | カメラの static TF を出さない（同じフレームに親が 2 つになる） |
+| `image_topic` | `/camera/color/image_raw` | チームの D435 のカラー画像 |
+| `camera_info_topic` | `/camera/color/camera_info` | 同上 |
+| `center_frame` | `card_center` 以外（例 `stamp_card_center`） | aruco_follower の `card_tf` も `card_center` を出すため。両方を起動するときは名前を変える |
+| `init_pose` | aruco_follower の `watch_pose` と同じ角度（必要なら） | 押し終わったあとに戻る待機姿勢。既定は `[0, 85, 0, -154, 0, -50, 90]` |
+
+`press_style` は `contact`（既定）と `fixed` のどちらか一方だけが起動します。`press_stamp_server` を別に `ros2 run` で起動すると、
+アクション `press_stamp` が 2 つになるので、`stamp_skills.launch.py` と同時に起動しないでください。
 
 `card_target_publisher.py` は、BT とアームの側のために次のものも出します。
 

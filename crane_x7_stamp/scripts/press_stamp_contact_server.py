@@ -87,6 +87,21 @@ def stretch(traj, need):
         pt.accelerations = [a / (k * k) for a in pt.accelerations]
 
 
+def qmul(a, b):
+    """クォータニオンの積（b を先に、a を後にかける回転）。"""
+    return Quaternion(
+        x=a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y=a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z=a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w=a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z)
+
+
+def qaxis(axis, angle):
+    """axis（単位ベクトル）まわりに angle [rad] 回すクォータニオン。"""
+    s = math.sin(angle / 2.0)
+    return Quaternion(x=axis[0] * s, y=axis[1] * s, z=axis[2] * s, w=math.cos(angle / 2.0))
+
+
 def rotate(q, v):
     """クォータニオン q でベクトル v を回す。"""
     x, y, z, w = q.x, q.y, q.z, q.w
@@ -125,6 +140,9 @@ class PressStampContactServer(Node):
         # 重さによるずれの補正
         self.correct_xy = d('correct_xy', True).value
         self.xy_tolerance = d('xy_tolerance', 0.002).value
+        # 腕は重さで垂れ、手が根元側へ数度傾く（関節の原点の個体差も乗る）。その分だけ、指令の「真下」を
+        # 根元から遠ざかる向きへ倒しておく [deg]。実物の手のひらが机と平行になる値を実機で決める
+        self.tilt_comp_deg = d('tilt_comp_deg', 0.0).value
         # 握り
         self.use_gripper = d('use_gripper', True).value
         self.grip_effort = d('grip_effort', 1.2).value        # 押す前にここまで握る [N·m]
@@ -396,7 +414,23 @@ class PressStampContactServer(Node):
         if res.result.error_code.val != 1:
             raise Abort(f'{label}：実行に失敗しました（MoveIt のエラーコード {res.result.error_code.val}）')
 
-    def plan_line(self, points, speed, label, orientation=DOWN_Q):
+    def down_q(self, x, y, yaw=0.0):
+        """(x, y) の上での「真下」の指令の向き。DOWN_Q を根元まわりに yaw [rad] 回し、
+        根元から遠ざかる向きへ tilt_comp_deg だけ倒したもの。"""
+        q = qmul(qaxis((0.0, 0.0, 1.0), yaw), DOWN_Q) if yaw else DOWN_Q
+        a = math.radians(self.tilt_comp_deg)
+        if abs(a) < 1e-6:
+            return q
+        th = math.atan2(y, x)
+        return qmul(qaxis((-math.sin(th), math.cos(th), 0.0), -a), q)
+
+    def tilted(self, joints_deg):
+        """手が真下の姿勢（関節角）に、tilt_comp_deg を手首の曲げで足したもの。"""
+        j = list(joints_deg)
+        j[5] += self.tilt_comp_deg
+        return j
+
+    def plan_line(self, points, speed, label, orientation=None):
         """手先（指は真下）を points の順にまっすぐ動かす軌道を作る。points は gripper_base_link の (x, y, z)。"""
         if not self.cart.wait_for_service(timeout_sec=5.0):
             raise Abort('/compute_cartesian_path がありません（move_group は動いていますか）')
@@ -412,7 +446,7 @@ class PressStampContactServer(Node):
             p = Pose()
             p.position.x, p.position.y, p.position.z = x, y, z
             # 向きはいつも「真下」を指令する。実際の向き（重さで数度傾く）を次の指令に使うと、傾きが積み重なる
-            p.orientation = orientation
+            p.orientation = orientation or self.down_q(x, y)
             req.waypoints.append(p)
             dist += math.dist(prev, (x, y, z))
             prev = (x, y, z)
@@ -431,7 +465,7 @@ class PressStampContactServer(Node):
         stretch(res.solution, dist / speed)
         return res.solution
 
-    def move_line(self, x, y, z, speed, label, orientation=DOWN_Q):
+    def move_line(self, x, y, z, speed, label, orientation=None):
         self.run_traj(self.plan_line([(x, y, z)], speed, label, orientation), label)
 
     def direct(self, index, deg, sec):
@@ -515,7 +549,7 @@ class PressStampContactServer(Node):
             return
         raise Abort(f'{label}へ動けませんでした（{code}）')
 
-    def descend(self, cx, cy, hover_z, speed, z_end=None, orientation=DOWN_Q, stop_z=None, allow_fake=True,
+    def descend(self, cx, cy, hover_z, speed, z_end=None, orientation=None, stop_z=None, allow_fake=True,
                 label='押し下げ'):
         """当たるまでまっすぐ下ろす。当たったら止めて (高さ, 理由, 秒) を返す。当たらなければ None。
         stop_z を渡すと、手首の実際の高さがそこまで下がったところでも止める（理由は '高さ'）。"""
@@ -601,7 +635,7 @@ class PressStampContactServer(Node):
         error = None
         try:
             self.check_cancel()
-            self.go_named(DOWN_POSE, '押す前の姿勢')
+            self.go_named(self.tilted(DOWN_POSE), '押す前の姿勢')
             moved = True
             self.report('approach', 0.3)
             self.check_cancel()
@@ -673,9 +707,13 @@ class PressStampContactServer(Node):
 
     def over_stand(self):
         """置き場の真上の姿勢へ行き、そこでの実際の手先の位置と向きを返す。"""
-        self.go_named(self.stand_pose, 'はんこ置き場の上')
+        self.go_named(self.tilted(self.stand_pose), 'はんこ置き場の上')
         self.sleep(0.5)
         return self.pose()
+
+    def stand_q(self, x, y):
+        """置き場の上での指令の向き（置き場の姿勢と同じだけ根元まわりに回した「真下」＋傾きの補正）。"""
+        return self.down_q(x, y, math.radians(self.stand_pose[0]))
 
     def take_stamp(self):
         """置き場に立ててあるはんこを、上からまたいで握り、置き場の上まで持ち上げる。"""
@@ -693,10 +731,10 @@ class PressStampContactServer(Node):
             self.report('lower', 0.3)
             lowered = True
             z_grip = self.stand_grip_z()
-            # 上下は、いまの実際の向きのまま、まっすぐ（横に振らない）。腕は重さで指令より下がるので、
+            # 上下は、置き場の姿勢の向き（＋傾きの補正）を指令したまま、まっすぐ（横に振らない）。腕は重さで指令より下がるので、
             # 指令は握る高さより下まで出しておき、手首の実際の高さが届いたところで止める
             hit = self.descend(x, y, z_top, self.press_speed, z_end=max(self.gripper_z_min, z_grip - 0.02),
-                               orientation=top.rotation, stop_z=z_grip + 0.005, allow_fake=False,
+                               orientation=self.stand_q(x, y), stop_z=z_grip + 0.005, allow_fake=False,
                                label='置き場へ下ろす')
             if hit is not None and hit[1] != '高さ':
                 raise Abort(f'置き場へ下ろす途中で何かに当たりました（{hit[1]}）。はんこの位置を確かめてください')
@@ -716,7 +754,7 @@ class PressStampContactServer(Node):
         try:
             if lowered:
                 self.report('lift', 0.8)
-                self.move_line(x, y, z_top, self.stand_speed, '持ち上げ', top.rotation)
+                self.move_line(x, y, z_top, self.stand_speed, '持ち上げ', self.stand_q(x, y))
         except Abort as e:
             error = error or e
         finally:
@@ -738,7 +776,7 @@ class PressStampContactServer(Node):
             self.report('lower', 0.3)
             lowered = True
             z_end = max(self.gripper_z_min, self.stand_tip_z + self.tip_length - self.search_below)
-            hit = self.descend(x, y, z_top, self.press_speed, z_end=z_end, orientation=top.rotation,
+            hit = self.descend(x, y, z_top, self.press_speed, z_end=z_end, orientation=self.stand_q(x, y),
                                label='置き場へ下ろす')
             self.sleep(0.5)
             now = self.pose()
@@ -761,7 +799,7 @@ class PressStampContactServer(Node):
         try:
             if lowered:
                 self.report('lift', 0.8)
-                self.move_line(x, y, z_top, self.stand_speed, '持ち上げ', top.rotation)
+                self.move_line(x, y, z_top, self.stand_speed, '持ち上げ', self.stand_q(x, y))
             self.report('home', 0.9)
             self.go_named(self.init_pose, '待機姿勢')
         except Abort as e:

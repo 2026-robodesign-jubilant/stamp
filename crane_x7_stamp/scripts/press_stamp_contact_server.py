@@ -381,6 +381,11 @@ class PressStampContactServer(Node):
             if abs(eff) > self.grip_effort or pos - cmd > 6.0:
                 self.get_logger().info(f'握りました: 指令 {cmd:.1f}° / 実際 {pos:.1f}° / 力 {eff:+.2f} N·m')
                 return cmd
+        # 閉じきっても grip_effort に届かないことがある（指の可動域の端）。十分な力が出ていれば握れているとみなす
+        if abs(eff) > 0.8:
+            cmd = max(cmd, -5.0)
+            self.get_logger().warn(f'閉じきりました（力 {eff:+.2f} N·m、目標 {self.grip_effort:.1f} に届かず）。このまま進めます')
+            return cmd
         raise Abort('はんこを握れていません（グリッパが閉じても力が上がらない）。先にはんこを持たせてください')
 
     # --- 腕 ---

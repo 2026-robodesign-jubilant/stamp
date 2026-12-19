@@ -21,6 +21,9 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_info_topic', default_value='/camera/camera/color/camera_info'),
         DeclareLaunchArgument('camera_frame', default_value='camera_color_optical_frame',
                               description='カメラの画像の header.frame_id'),
+        DeclareLaunchArgument('camera_frame_override', default_value='',
+                              description='紙の TF の親にする座標系。空なら画像の header.frame_id。'
+                                          'カメラの向きがモデルと違うとき、mount_* で直した座標系（camera_frame）の名前を入れる'),
         DeclareLaunchArgument('mount_parent', default_value='crane_x7_gripper_base_link',
                               description='カメラを取り付けたリンク'),
         DeclareLaunchArgument('publish_mount', default_value='true',
@@ -71,6 +74,7 @@ def generate_launch_description():
             'toward_robot_tol_deg': ParameterValue(LaunchConfiguration('toward_robot_tol_deg'), value_type=float),
             'center_frame': ParameterValue(LaunchConfiguration('center_frame'), value_type=str),
             'view_frame': ParameterValue(LaunchConfiguration('view_frame'), value_type=str),
+            'camera_frame_override': ParameterValue(LaunchConfiguration('camera_frame_override'), value_type=str),
         }],
     )
     return LaunchDescription(args + [

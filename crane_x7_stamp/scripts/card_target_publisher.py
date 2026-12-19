@@ -177,6 +177,8 @@ class CardTargetPublisher(Node):
         self.declare_parameter('image_topic', '/camera/camera/color/image_raw')
         self.declare_parameter('camera_info_topic', '/camera/camera/color/camera_info')
         self.declare_parameter('card_frame', 'card')
+        # 紙の TF の親にする座標系。空なら画像の header.frame_id（カメラの取り付けがモデルと違うとき、直した座標系の名前を入れる）
+        self.declare_parameter('camera_frame_override', '')
         self.declare_parameter('target_frame', 'target_0')
         self.declare_parameter('stamp_point_mm', [0.0, 0.0])   # [0, 0] のときは Claude で探す
         self.declare_parameter('print_scale', 1.0)              # 印刷の倍率（実際の大きさ ÷ PDF の大きさ）
@@ -432,7 +434,7 @@ class CardTargetPublisher(Node):
         qx, qy, qz, qw = rotation_matrix_to_quaternion(rot)
         t = TransformStamped()
         t.header.stamp = header.stamp
-        t.header.frame_id = header.frame_id
+        t.header.frame_id = self.get_parameter('camera_frame_override').value or header.frame_id
         t.child_frame_id = self.card_frame
         t.transform.translation.x, t.transform.translation.y, t.transform.translation.z = \
             (float(v) for v in tvec.flatten())

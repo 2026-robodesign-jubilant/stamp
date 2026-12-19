@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  紙がロボット向きに置かれたら、正対して読み上げ、押印欄があれば はんこを押す。
+  紙が取り除かれるか、向きを戻されるのを待って繰り返す。
+  チームの BT（manipulator_BehaviorTreeController の bt_executor）で動かす木。
+
+  使うスキル（どれも RunSkill。アームを動かさないものは resource="" を付ける）:
+    aruco_follower（arm_skill_server）… watch_pose（待機姿勢へ）・follow_marker（紙に正対する）
+                                         ※ arm_skill_server は marker_frame:=card_view、hover_offset:=0.30 で起動する
+                                           （card_target_publisher.py の説明を参照）。カメラの画像は 1280x720
+    ocr（ocr_skills の skill_server）  … read_card（読む）・speak_card（読んだ文章を読み上げる）・say_<名前>（決まった言葉）
+    stamp（stamp_skills.launch.py）    … find_stamp_field（押印欄を探す）・take_stamp（はんこを置き場から取る）・
+                                         stamp_card（押す）・return_stamp（はんこを置き場へ戻す）
+                                         ※ take_stamp と return_stamp は、use_stand:=false（既定）なら何もせず成功する
+
+  {card_visible} と {card_toward_robot} は外部の変数。card_target_publisher が次の topic（std_msgs/Bool）に流している。
+    bt/card_visible      … 紙（ArUco の ID 1〜4）が見えているか
+    bt/card_toward_robot … 紙がロボット向きか（ロボットから見て文字が正しい向き）。これを「始める合図」にする
+  bt_executor の bool_inputs に card_visible と card_toward_robot を入れておく。
+
+  押印欄の位置は、find_stamp_field のときに base_link から見た位置で覚える（stamp_skills.launch.py の hold_target）。
+  見つけたあとは紙を動かさない前提。押している間は紙がカメラから外れるが、覚えた位置に押す。
+-->
+<root BTCPP_format="4" main_tree_to_execute="ReadAndStamp">
+
+  <BehaviorTree ID="ReadAndStamp">
+    <Sequence>
+      <RunSkill action_name="watch_pose"/>
+      <Repeat num_cycles="-1">
+        <Sequence>
+          <SubTree ID="WaitForCard" _autoremap="true"/>
+          <!-- 途中で失敗しても木は終わらせない。ひとこと言って待機姿勢に戻り、次の紙を待つ -->
+          <Fallback>
+            <SubTree ID="HandleCard" _autoremap="true"/>
+            <RunSkill action_name="say_lost" resource=""/>
+            <AlwaysSuccess/>
+          </Fallback>
+          <RunSkill action_name="watch_pose"/>
+          <SubTree ID="WaitForCardRemoved" _autoremap="true"/>
+        </Sequence>
+      </Repeat>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- 紙を 1 枚処理する: 正対する → 読む → 読み上げる → 押印欄があれば押す -->
+  <BehaviorTree ID="HandleCard">
+    <Sequence>
+      <RunSkill action_name="follow_marker"/>
+      <RetryUntilSuccessful num_attempts="2">
+        <RunSkill action_name="read_card" resource=""/>
+      </RetryUntilSuccessful>
+      <RunSkill action_name="speak_card" resource=""/>
+      <!-- 押印欄があれば押す。無ければそう言って終わる（失敗にはしない） -->
+      <IfThenElse>
+        <RunSkill action_name="find_stamp_field" resource=""/>
+        <Sequence>
+          <RunSkill action_name="say_stamp_start" resource=""/>
+          <RunSkill action_name="take_stamp"/>
+          <!-- 押すのに失敗しても、はんこは置き場へ戻す -->
+          <IfThenElse>
+            <RunSkill action_name="stamp_card"/>
+            <Sequence>
+              <RunSkill action_name="return_stamp"/>
+              <RunSkill action_name="say_stamp_done" resource=""/>
+            </Sequence>
+            <Sequence>
+              <RunSkill action_name="return_stamp"/>
+              <AlwaysFailure/>
+            </Sequence>
+          </IfThenElse>
+        </Sequence>
+        <RunSkill action_name="say_no_field" resource=""/>
+      </IfThenElse>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- 紙がロボット向きに置かれるまで待つ（待つ処理には Sleep を入れる。入れないと 1 回の tick の中で回り続ける） -->
+  <BehaviorTree ID="WaitForCard">
+    <RetryUntilSuccessful num_attempts="-1">
+      <Sequence>
+        <Sleep msec="300"/>
+        <ScriptCondition code="card_visible == true &amp;&amp; card_toward_robot == true"/>
+      </Sequence>
+    </RetryUntilSuccessful>
+  </BehaviorTree>
+
+  <!-- いまの紙が取り除かれるか、向きを戻されるまで待つ（同じ紙を 2 回読まないため） -->
+  <BehaviorTree ID="WaitForCardRemoved">
+    <RetryUntilSuccessful num_attempts="-1">
+      <Sequence>
+        <Sleep msec="300"/>
+        <ScriptCondition code="card_visible == false || card_toward_robot == false"/>
+      </Sequence>
+    </RetryUntilSuccessful>
+  </BehaviorTree>
+
+</root>

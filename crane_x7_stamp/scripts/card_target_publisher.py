@@ -18,6 +18,37 @@
 
 card 座標系: 原点は台紙の向きでの紙の左上の角。x は台紙の右向き、y は台紙の下向き、z は紙の裏向き（単位 m、実際の大きさ）。
 
+アームを紙に正対させる側（aruco_follower の follow_marker）のために、次の 2 つの TF も出す。
+  card → card_center      … 紙の中心。ArUco マーカーと同じ向き（x は台紙の右向き、y は台紙の上向き、z は紙の表からカメラ側へ）
+  card_center → card_view … follow_marker の marker_frame に渡す点。手先をここに正対させると、
+                            カメラが紙の中心の真上に来て、紙の長い辺が画像の横になる
+follow_marker は「手先」を marker_frame の真上に持っていくが、カメラは手先から数 cm ずれて付いている。
+card_center にそのまま正対すると、紙が画面の中心から外れ、長い辺が画像の縦に来て、マーカーが 4 つ入りきらない。
+そこで card_view は、card_center を面内で view_yaw_deg（既定 90°）回し、カメラの取り付け位置（camera_offset）の
+ぶんだけずらしてある（follow_marker の approach_yaw が既定の -90° のときの向き）。
+紙の四隅まで画面に入れるには、follow_marker の hover_offset を 0.30 m くらいにする（D435 の場合）。
+紙の長い辺を画像の横にする向きは 2 つ（180° 違い）ある。片方は手首を半回転させることになり、アームが届かない
+（紙がロボット向きのとき、正対に失敗した）。view_auto_flip:=true（既定）のときは、紙の向き（base_frame から見た角度）を
+見て、手先の回転が小さいほうを選ぶ。画像は上下逆さになることがあるが、読む側は ArUco の ID で向きを直すので困らない。
+文字を読むには、この高さだと 640x480 では粗いので、カメラの画像は 1280x720 で流す。
+
+BT（manipulator_BehaviorTreeController）の木が「紙が置かれた・取り除かれた」を見られるように、
+カードが見えているかを topic bt/card_visible（std_msgs/Bool、0.5 秒ごと）に流す。
+bt_executor の bool_inputs に card_visible を入れると、木の中で {card_visible} として使える。
+
+紙の天地（どちら向きに置かれているか）も流す。ArUco の ID で紙の角を区別しているので、4 つとも見えていれば向きが分かる。
+  bt/card_toward_robot（std_msgs/Bool、0.5 秒ごと） … 紙がロボット向きか（ロボットから見て文字が正しい向き。
+                                                      ± toward_robot_tol_deg 以内）。紙が見えていない間は false
+  bt/card_top_deg（std_msgs/Float64）               … 紙の「読む向きの上」が、ロボットの正面（base_frame の +x）から
+                                                      何度回っているか。0 がロボット向き、±180 が向かいの人向き、
+                                                      +90 は上がロボットの左。紙が見えていない間は流さない
+bt_executor の bool_inputs に card_toward_robot、float_inputs に card_top_deg を入れると、木の中で使える。
+base_frame からカメラまでの TF（腕の関節とカメラの取り付け位置）が要る。
+
+hold_target:=true のときは、find_field で見つけた欄を base_frame から見た位置で覚え、target_frame の TF を
+base_frame の子として出し続ける（見つけたあと紙を動かさない前提）。腕がはんこを取りに行くなどして
+紙が見えなくなっても押せる。次に find_field が呼ばれるか、hold_timeout 秒たつと忘れる。
+
 BT などから呼ぶときは auto_find:=false にして、アクション find_field（stamp_skill_msgs/action/FindField）で
 「押印欄（stamp）」か「署名欄（signature）」を探させる。呼ばれたときだけ Claude に問い合わせ、見つけた欄を
 target_frame の TF として出し、base_frame から見た位置を結果で返す。
@@ -32,6 +63,7 @@ Claude を使わずに試すときは、押印欄の位置をパラメータ sta
 """
 
 import base64
+import math
 import threading
 import time
 
@@ -46,6 +78,7 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import Bool, Float64
 from stamp_skill_msgs.action import FindField
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
@@ -66,6 +99,7 @@ MARKER_IDS = [1, 2, 3, 4]
 STILL_PX = 5        # 前の画像からこれ以下しか動いていなければ「止まっている」（px）
 STILL_SEC = 1.0     # 止まった状態がこの秒数続いたら押印欄を探す
 LOST_SEC = 3.0      # カードがこの秒数見えなければ、別のカードになったとみなして押印欄を忘れる
+VISIBLE_SEC = 1.0   # 最後に見えてからこの秒数までは「見えている」（bt/card_visible）
 
 # Claude に見せる画像の細かさ。1 mm = 4 px で、読む向き（A5 縦）にすると 594 × 840 px。
 # 大きすぎる画像は Claude の側で縮められて座標がずれるので、長い辺を 1000 px 以下にしている
@@ -125,6 +159,17 @@ def rotation_matrix_to_quaternion(r):
     return x, y, z, w
 
 
+def rotate_vector(q, v):
+    """四元数 q（x, y, z, w を持つもの）でベクトル v を回す。"""
+    x, y, z, w = q.x, q.y, q.z, q.w
+    vx, vy, vz = v
+    return (
+        (1 - 2 * (y * y + z * z)) * vx + 2 * (x * y - z * w) * vy + 2 * (x * z + y * w) * vz,
+        2 * (x * y + z * w) * vx + (1 - 2 * (x * x + z * z)) * vy + 2 * (y * z - x * w) * vz,
+        2 * (x * z - y * w) * vx + 2 * (y * z + x * w) * vy + (1 - 2 * (x * x + y * y)) * vz,
+    )
+
+
 class CardTargetPublisher(Node):
 
     def __init__(self):
@@ -139,8 +184,37 @@ class CardTargetPublisher(Node):
         # false: アクション find_field で呼ばれたときだけ探す（BT から使うとき）
         self.declare_parameter('auto_find', True)
         self.declare_parameter('base_frame', 'base_link')       # find_field の結果の位置をどこから見て返すか
+        # 紙の中心の TF（マーカーと同じ向き）。空なら card_center も card_view も出さない
+        self.declare_parameter('center_frame', 'card_center')
+        # アームを正対させる点の TF（follow_marker の marker_frame に渡す）。空なら出さない
+        self.declare_parameter('view_frame', 'card_view')
+        self.declare_parameter('view_yaw_deg', 90.0)            # card_view を紙の面内で回す角度（90 で紙の長い辺が画像の横）
+        # カメラの取り付け位置（crane_x7_gripper_base_link から見たカメラの x, y [m]）。card_view をこのぶんずらす
+        self.declare_parameter('camera_offset', [0.0325, 0.0445])
+        # true: 180° 違いの 2 つの向きのうち、手先の回転が小さいほうを card_view にする（base_frame からの TF が要る）
+        self.declare_parameter('view_auto_flip', True)
+        # 紙がロボット向きとみなす幅（読む向きの上が、ロボットの正面から ± この角度以内）[deg]
+        self.declare_parameter('toward_robot_tol_deg', 60.0)
+        # true: find_field で見つけた欄を base_frame から見た位置で覚え、紙が見えなくなっても TF を出し続ける
+        self.declare_parameter('hold_target', False)
+        self.declare_parameter('hold_timeout', 300.0)           # 覚えた欄を忘れるまでの時間 [s]
 
         self.card_frame = self.get_parameter('card_frame').value
+        self.center_frame = self.get_parameter('center_frame').value
+        self.view_frame = self.get_parameter('view_frame').value
+        # card_view の座標で見ると、手先が原点の真上にあるとき、カメラは (取り付けの y, 取り付けの x) にある
+        # （follow_marker の approach_yaw が -90° のとき）。その逆だけずらすと、カメラが紙の中心の真上に来る
+        mount_x, mount_y = (float(v) for v in self.get_parameter('camera_offset').value)
+        a, b = -mount_y, -mount_x
+        # 向きの候補 2 つ（view_yaw_deg と、そこから 180° 回したもの）。[0] が既定
+        self.view_yaw_deg = float(self.get_parameter('view_yaw_deg').value)
+        self.view_options = []
+        for extra in (0.0, 180.0):
+            yaw = math.radians(self.view_yaw_deg + extra)
+            xy = (a * math.cos(yaw) - b * math.sin(yaw), a * math.sin(yaw) + b * math.cos(yaw))
+            self.view_options.append((xy, (0.0, 0.0, math.sin(yaw / 2), math.cos(yaw / 2))))   # (位置, (x, y, z, w))
+        self.view_auto_flip = bool(self.get_parameter('view_auto_flip').value)
+        self.view_side = 0
         self.target_frame = self.get_parameter('target_frame').value
         manual = list(self.get_parameter('stamp_point_mm').value)
         self.manual_point = manual if any(v != 0.0 for v in manual) else None
@@ -177,6 +251,14 @@ class CardTargetPublisher(Node):
 
         self.auto_find = bool(self.get_parameter('auto_find').value)
         self.base_frame = self.get_parameter('base_frame').value
+        self.toward_tol = float(self.get_parameter('toward_robot_tol_deg').value)
+        self.toward = False
+        self.hold_target = bool(self.get_parameter('hold_target').value)
+        if self.hold_target and self.auto_find:
+            self.get_logger().warn('hold_target は find_field で探したときだけ働きます（auto_find:=true では使いません）')
+            self.hold_target = False
+        self.hold_timeout = float(self.get_parameter('hold_timeout').value)
+        self.held = None            # (覚えた時刻, x, y, z)。base_frame から見た欄の位置 [m]
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         # find_field 用に、最新の画像とカードの角と「止まっているか」を覚えておく
@@ -189,12 +271,102 @@ class CardTargetPublisher(Node):
             callback_group=group)
         self.create_subscription(
             Image, self.get_parameter('image_topic').value, self.on_image, 10, callback_group=group)
+        self.visible_pub = self.create_publisher(Bool, 'bt/card_visible', 10)
+        self.toward_pub = self.create_publisher(Bool, 'bt/card_toward_robot', 10)
+        self.top_pub = self.create_publisher(Float64, 'bt/card_top_deg', 10)
+        self.create_timer(0.5, self.publish_visible, callback_group=group)
+        self.create_timer(0.1, self.publish_held, callback_group=group)
         self.find_server = ActionServer(
             self, FindField, 'find_field', self.on_find_field,
             cancel_callback=lambda _: CancelResponse.ACCEPT, callback_group=group)
         mode = f'手動で {self.manual_point} mm' if self.manual_point else 'Claude で探す'
         when = 'カードが止まったら自動で' if self.auto_find else 'find_field で呼ばれたら'
         self.get_logger().info(f'カードを待っています（押印欄: {mode}、{when}）')
+
+    def publish_visible(self):
+        seen = self.last_seen is not None and time.monotonic() - self.last_seen < VISIBLE_SEC
+        self.visible_pub.publish(Bool(data=seen))
+        # 紙の天地。見えていない間は「ロボット向きではない」にする
+        angle = self.card_top_deg() if seen else None
+        if angle is None:
+            self.toward = False
+        else:
+            # 境目でばたつかないよう、いったんロボット向きになったら 10° 余分に回るまで保つ
+            self.toward = abs(angle) <= self.toward_tol + (10.0 if self.toward else 0.0)
+            self.top_pub.publish(Float64(data=angle))
+        self.toward_pub.publish(Bool(data=self.toward))
+
+    def card_top_deg(self):
+        """紙の「読む向きの上」が、ロボットの正面（base_frame の +x）から何度回っているか [deg]。
+        0 ならロボットから見て文字が正しい向き、±180 なら向かいの人から見て正しい向き。
+        base_frame からカメラまでの TF が無ければ None。"""
+        try:
+            t = self.tf_buffer.lookup_transform(self.base_frame, self.card_frame, Time())
+        except TransformException:
+            return None
+        # 読む向きの上 = 台紙の右向き = card の x 軸。base_frame での向きを、水平面に落として角度にする
+        top = rotate_vector(t.transform.rotation, (1.0, 0.0, 0.0))
+        return math.degrees(math.atan2(top[1], top[0]))
+
+    def choose_view_side(self):
+        """card_view の 2 つの向きのうち、正対したときの手先の回転が小さいほうの番号を返す。
+        正対したときの手先の向き（base_frame の z まわり）は、紙の向き + card_view の回転 + 90°
+        （follow_marker の approach_yaw が既定の -90° のとき。机上で確かめた関係）。"""
+        if not self.view_auto_flip:
+            return 0
+        top = self.card_top_deg()
+        if top is None:
+            return self.view_side
+
+        def hand_turn(side):
+            deg = top + self.view_yaw_deg + 180.0 * side + 90.0
+            return abs(math.degrees(math.atan2(math.sin(math.radians(deg)), math.cos(math.radians(deg)))))
+
+        other = 1 - self.view_side
+        # 境目（紙が横向き）でばたつかないよう、15° 以上小さくなるときだけ切り替える
+        if hand_turn(other) + 15.0 < hand_turn(self.view_side):
+            self.view_side = other
+            self.get_logger().info(f'card_view の向きを切り替えました（紙の向き {top:+.0f}°）')
+        return self.view_side
+
+    def publish_held(self):
+        """覚えた欄を、base_frame の子の TF として出し続ける（hold_target のとき）。"""
+        held = self.held
+        if held is None:
+            return
+        if time.monotonic() - held[0] > self.hold_timeout:
+            self.get_logger().info('覚えていた押印欄を忘れます（hold_timeout）')
+            self.held = None
+            return
+        t = TransformStamped()
+        t.header.stamp = self.get_clock().now().to_msg()
+        t.header.frame_id = self.base_frame
+        t.child_frame_id = self.target_frame
+        t.transform.translation.x, t.transform.translation.y, t.transform.translation.z = held[1:4]
+        t.transform.rotation.w = 1.0
+        self.tf_broadcaster.sendTransform(t)
+
+    def field_in_base(self, x_mm, y_mm, samples=5):
+        """台紙の上の点 (x_mm, y_mm) を、base_frame から見た位置 [m] にする。
+        新しい画像 samples 枚ぶんを平均する。TF が取れなければ None。"""
+        offset = (x_mm * self.scale / 1000.0, y_mm * self.scale / 1000.0, 0.0)
+        points, last_stamp = [], None
+        end = time.monotonic() + 3.0
+        while len(points) < samples and time.monotonic() < end:
+            try:
+                t = self.tf_buffer.lookup_transform(self.base_frame, self.card_frame, Time())
+                stamp = (t.header.stamp.sec, t.header.stamp.nanosec)
+                if stamp != last_stamp:
+                    last_stamp = stamp
+                    p = t.transform.translation
+                    r = rotate_vector(t.transform.rotation, offset)
+                    points.append((p.x + r[0], p.y + r[1], p.z + r[2]))
+            except TransformException:
+                pass
+            time.sleep(0.05)
+        if not points:
+            return None
+        return tuple(float(np.mean([p[i] for p in points])) for i in range(3))
 
     def on_camera_info(self, msg):
         if self.camera_matrix is None:
@@ -267,7 +439,27 @@ class CardTargetPublisher(Node):
         t.transform.rotation.x, t.transform.rotation.y = float(qx), float(qy)
         t.transform.rotation.z, t.transform.rotation.w = float(qz), float(qw)
         transforms = [t]
-        if self.field_mm is not None:
+        if self.center_frame:
+            c = TransformStamped()
+            c.header.stamp = header.stamp
+            c.header.frame_id = self.card_frame
+            c.child_frame_id = self.center_frame
+            c.transform.translation.x = SHEET_W / 2 * self.scale / 1000.0
+            c.transform.translation.y = SHEET_H / 2 * self.scale / 1000.0
+            c.transform.rotation.x = 1.0    # x 軸まわりに 180°（y と z を裏返す）
+            c.transform.rotation.w = 0.0
+            transforms.append(c)
+            if self.view_frame:
+                v = TransformStamped()
+                v.header.stamp = header.stamp
+                v.header.frame_id = self.center_frame
+                v.child_frame_id = self.view_frame
+                xy, quat = self.view_options[self.choose_view_side()]
+                v.transform.translation.x, v.transform.translation.y = xy
+                (v.transform.rotation.x, v.transform.rotation.y,
+                 v.transform.rotation.z, v.transform.rotation.w) = quat
+                transforms.append(v)
+        if self.field_mm is not None and not self.hold_target:
             # 押印欄はカードに貼り付いているので、card からの位置は変わらない。
             # card と同じ時刻で出すことで、カードが見えている間だけ target_0 が新しくなる
             f = TransformStamped()
@@ -369,6 +561,7 @@ class CardTargetPublisher(Node):
         if self.searching:
             return abort('自動の探索が Claude に問い合わせ中です')
 
+        self.held = None   # 前に覚えた欄は、探し直す時点で忘れる
         # --- 1. カードが止まって見えるまで待つ ---
         feedback('waiting_for_card')
         deadline = time.monotonic() + goal.timeout if goal.timeout > 0 else None
@@ -419,16 +612,30 @@ class CardTargetPublisher(Node):
         result.target_frame = self.target_frame
         result.x_mm, result.y_mm = float(found[0]), float(found[1])
         result.label = found[2]
-        for _ in range(20):
-            try:
-                t = self.tf_buffer.lookup_transform(self.base_frame, self.target_frame, Time())
-                p = t.transform.translation
-                result.position.x, result.position.y, result.position.z = p.x, p.y, p.z
-                break
-            except TransformException:
-                time.sleep(0.05)
+        if self.hold_target:
+            # 紙を動かさない前提で、base_frame から見た位置を覚える。以降は紙が見えなくても TF を出し続ける
+            feedback('measuring')
+            point = self.field_in_base(found[0], found[1])
+            if point is None:
+                self.field_mm = None
+                return abort(f'{self.base_frame} から見た欄の位置が取れません（カメラまでの TF があるか確認）')
+            self.held = (time.monotonic(), *point)
+            result.position.x, result.position.y, result.position.z = point
+            self.get_logger().info(
+                f'押印欄を {self.base_frame} から見た位置で覚えました: '
+                f'({point[0]:.3f}, {point[1]:.3f}, {point[2]:.3f}) m')
         else:
-            self.get_logger().info(f'{self.base_frame} → {self.target_frame} の TF が無いので、position は 0 のまま返します')
+            for _ in range(20):
+                try:
+                    t = self.tf_buffer.lookup_transform(self.base_frame, self.target_frame, Time())
+                    p = t.transform.translation
+                    result.position.x, result.position.y, result.position.z = p.x, p.y, p.z
+                    break
+                except TransformException:
+                    time.sleep(0.05)
+            else:
+                self.get_logger().info(
+                    f'{self.base_frame} → {self.target_frame} の TF が無いので、position は 0 のまま返します')
         result.message = f'{result.label}（{result.x_mm:.1f}, {result.y_mm:.1f} mm）'
         goal_handle.succeed()
         return result

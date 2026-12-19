@@ -1,0 +1,17 @@
+# 単体で開発するときに、このリポジトリと一緒に取り込むもの（チームの team.repos と同じコミット）。
+#   cd ~/ros2/stamp_ws && vcs import src < src/crane_x7_stamp/stamp.repos
+# チームのワークスペースでは team.repos が同じものを取り込むので、これは使わない。
+repositories:
+  crane_x7_ros:
+    type: git
+    url: https://github.com/rt-net/crane_x7_ros.git
+    version: 3761ab179dbcbd7432b28968340e2225978006de
+  crane_x7_description:
+    type: git
+    url: https://github.com/rt-net/crane_x7_description.git
+    version: 61865950f741f0d5a35e28eb0a7d2501cac86e7b
+  # stamp_bt_skills.py が使う SkillServer（manipulator_bt_py）と RunSkill（manipulator_bt_msgs）
+  manipulator_BehaviorTreeController:
+    type: git
+    url: https://github.com/2026-robodesign-jubilant/manipulator_BehaviorTreeController.git
+    version: 1958ab6b6389ac1d6471ef84d09f632422bb6b28

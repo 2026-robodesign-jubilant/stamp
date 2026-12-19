@@ -133,6 +133,8 @@ class PressStampContactServer(Node):
         self.use_stand = d('use_stand', False).value       # false なら take / return は何もせず成功する
         # 置き場の真上の姿勢 [deg]。既定は「押す前の姿勢」を根元で 60° 左へ回したもの。置き場はこの手の真下に置く
         self.stand_pose = [float(v) for v in d('stand_pose', [60.0, -4.0, 0.0, -109.0, 0.0, -66.0, 90.0]).value]
+        # 押し終わったとき・はんこを戻したときに戻る待機姿勢 [deg]（関節角 7 つ）
+        self.init_pose = [float(v) for v in d('init_pose', [float(v) for v in INIT_POSE]).value]
         self.stand_tip_z = d('stand_tip_z', 0.0).value     # 置き場に立てたはんこの印面の高さ [m]（base_frame。机に直に立てるなら 0）
         self.stand_wrist_z = None    # return で机に着いたときの手首の高さ。次の take はこの高さで握る
         self.stand_open_deg = d('stand_open_deg', 30.0).value   # はんこをまたぐときの指の開き [deg]
@@ -650,7 +652,7 @@ class PressStampContactServer(Node):
         try:
             if moved:
                 self.report('home', 0.95)
-                self.go_named(INIT_POSE, '待機姿勢')
+                self.go_named(self.init_pose, '待機姿勢')
             if tight is not None:
                 self.send_hand(tight + self.grip_relax_deg)
         except Abort as e:
@@ -761,7 +763,7 @@ class PressStampContactServer(Node):
                 self.report('lift', 0.8)
                 self.move_line(x, y, z_top, self.stand_speed, '持ち上げ', top.rotation)
             self.report('home', 0.9)
-            self.go_named(INIT_POSE, '待機姿勢')
+            self.go_named(self.init_pose, '待機姿勢')
         except Abort as e:
             error = error or e
         finally:

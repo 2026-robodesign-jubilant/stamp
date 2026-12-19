@@ -77,6 +77,8 @@ def generate_launch_description():
                               description='contact のとき、はんこを置き場から取って戻すか（false なら人が持たせたまま）'),
         DeclareLaunchArgument('stand_pose', default_value='[60.0, -4.0, 0.0, -109.0, 0.0, -66.0, 90.0]',
                               description='はんこ置き場の真上の姿勢（関節角 7 つ [deg]、指が真下）。置き場はこの手の真下に置く'),
+        DeclareLaunchArgument('init_pose', default_value='[0.0, 85.0, 0.0, -154.0, 0.0, -50.0, 90.0]',
+                              description='contact のとき、押し終わったとき・はんこを戻したときに戻る待機姿勢（関節角 7 つ [deg]）'),
         DeclareLaunchArgument('correct_xy', default_value='true',
                               description='contact のとき、重さによる位置のずれを TF で確かめて直すか'),
         DeclareLaunchArgument('hold_target', default_value='true',
@@ -90,6 +92,7 @@ def generate_launch_description():
     contact_params.update({n: ParameterValue(LaunchConfiguration(n), value_type=bool)
                            for n in ('use_gripper', 'correct_xy', 'use_stand')})
     contact_params['stand_pose'] = ParameterValue(LaunchConfiguration('stand_pose'), value_type=None)
+    contact_params['init_pose'] = ParameterValue(LaunchConfiguration('init_pose'), value_type=None)
 
     def style_is(name):
         return IfCondition(PythonExpression(["'", LaunchConfiguration('press_style'), "' == '", name, "'"]))

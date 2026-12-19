@@ -33,6 +33,11 @@ def generate_launch_description():
                               description='true: find_field で見つけた欄を base_link から見た位置で覚え、紙が見えなくなっても TF を出し続ける'),
         DeclareLaunchArgument('toward_robot_tol_deg', default_value='60.0',
                               description='紙がロボット向き（bt/card_toward_robot）とみなす角度の幅 [deg]'),
+        DeclareLaunchArgument('center_frame', default_value='card_center',
+                              description='紙の中心の TF の名前。空なら card_center も card_view も出さない'
+                                          '（ほかのノードが同じ名前の TF を出すときに変える）'),
+        DeclareLaunchArgument('view_frame', default_value='card_view',
+                              description='アームを正対させる点の TF の名前。空なら出さない'),
         DeclareLaunchArgument('print_scale', default_value='1.0',
                               description='カードの印刷の倍率（実際の大きさ ÷ PDF の大きさ。95% に縮んだら 0.95）'),
     ]
@@ -64,6 +69,8 @@ def generate_launch_description():
             'auto_find': ParameterValue(LaunchConfiguration('auto_find'), value_type=bool),
             'hold_target': ParameterValue(LaunchConfiguration('hold_target'), value_type=bool),
             'toward_robot_tol_deg': ParameterValue(LaunchConfiguration('toward_robot_tol_deg'), value_type=float),
+            'center_frame': ParameterValue(LaunchConfiguration('center_frame'), value_type=str),
+            'view_frame': ParameterValue(LaunchConfiguration('view_frame'), value_type=str),
         }],
     )
     return LaunchDescription(args + [

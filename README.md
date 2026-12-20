@@ -1,6 +1,37 @@
 # crane_x7_stamp（ROS 2 Jazzy 版）
 
-ロボット設計製作論 2026 チーム Jubilant が、2024 年度 P班の [ken222d/crane_x7_stamp](https://github.com/ken222d/crane_x7_stamp)（Apache License 2.0）を ROS 2 Jazzy で動くように移植したものです。元の README は下にそのまま残しています。
+ロボット設計製作論 2026 チーム Jubilant の、CRANE-X7 で紙にはんこを押すパッケージです。
+2024 年度 P班の [ken222d/crane_x7_stamp](https://github.com/ken222d/crane_x7_stamp)（Apache License 2.0）を土台に、ROS 2 Jazzy で動くようにし、
+紙の押印欄を自分で探して押すところまでを足しました。元の README は下にそのまま残しています。
+
+## 過去の班から変えたこと
+
+| | 2024 年度 P班（土台） | このリポジトリ |
+|---|---|---|
+| ROS | ROS 2 Humble | ROS 2 Jazzy |
+| 押す位置 | 決めた座標（ノードの中に書くか、別のノードから渡す） | 四隅に ArUco マーカーを印刷した紙をカメラで見て、押印欄を Claude で探す |
+| 紙の向き | ― | ArUco の ID で紙の天地を見分け、ロボット向きに置かれたときだけ始める |
+| 押す高さ | 決めた高さまで下ろす | 紙に当たるまで下ろし、当たったら止めて押し込む（紙の高さが少し違っても合う） |
+| はんこ | 人が手に持たせる | 机の置き場から自分で取り、押したあと戻す |
+| 呼び方 | launch を起動すると 1 回押す | アクションと、チームの BT（ビヘイビアツリー）から呼ぶスキル |
+
+## いまの状態（2026-12-20）
+
+| できること | 確かめた範囲 |
+|---|---|
+| 当たるまで下ろして押す（`press_stamp`、`press_style:=contact`） | 実機で、机の上の紙にくっきり押せた（2026-12-07） |
+| 紙の押印欄を Claude で探して、そこに押す（`find_stamp_field` → `stamp_card`） | 実機で 1 回通った（2026-12-19）。腕が垂れて手が傾くぶんを直す変更（ブランチ `fix/hand-tilt-comp`。main にはまだ入れていない）を使った |
+| はんこを置き場から取る・戻す（`take_stamp`・`return_stamp`） | モックの腕で確認（2026-12-14）。実機では、サーバを使わない手動の手順で、置き場に置く・取るを確かめたところまで |
+| 正対 → 読む → 読み上げる → 押す の 1 周（`trees/read_and_stamp.xml`） | モックの腕・本物の Claude と VOICEVOX・本物のアームのスキル・仮想のカメラで確認（2026-12-14）。実機ではまだ |
+
+残っていること：
+
+- 実機で、置き場から取る → 押す → 戻す を続けて通す
+- 実機で、アームを紙に正対させるスキル（aruco_follower の `follow_marker`）と組み合わせて 1 周通す
+- 印面の横ずれ（`tip_x`・`tip_y`）を、実際に押した位置から合わせる
+- `fix/hand-tilt-comp` の変更を main に入れる
+
+チーム全体の動かし方は [robodesign2026_jubilant](https://github.com/2026-robodesign-jubilant/robodesign2026_jubilant) の README にあります。
 
 ## Jazzy 移植で変えたこと
 
@@ -76,18 +107,17 @@ ros2 launch crane_x7_stamp press_the_stamp_tf.launch.py stamp_below_grip:=0.05 p
 | フォルダ | 内容 |
 |---|---|
 | `crane_x7_stamp/` | ROS 2 パッケージ。押す動作（`press_the_stamp_tf`・`press_stamp_contact_server.py`・`press_stamp_server`）、カードの押印欄を求めるノード（`card_target_publisher.py`）、チームの BT から呼ぶスキル（`stamp_bt_skills.py`）と木（`trees/`）、launch |
-| `stamp_skill_msgs/` | BT などから呼ぶアクションの定義（`FindField`・`PressStamp`） |
+| `stamp_skill_msgs/` | BT などから呼ぶアクションの定義（`FindField`・`PressStamp`・`StampTool`） |
 | `tools/` | ROS なしで使う道具（Web カメラのテスト画面、Web カメラを ROS に流すノード） |
 
 ## BT などから呼ぶ（stamp_skills.launch.py）
 
-`press_the_stamp_tf` は `target_0` を見つけたら自動で押して終了します。BT（[manipulator_BehaviorTreeController](https://github.com/2026-robodesign-jubilant/manipulator_BehaviorTreeController)）などから「探して」「押して」と呼ぶときは、アクションで動く次の 2 つを使います。
+`press_the_stamp_tf` は `target_0` を見つけたら自動で押して終了します。BT（[manipulator_BehaviorTreeController](https://github.com/2026-robodesign-jubilant/manipulator_BehaviorTreeController)）などから「探して」「押して」と呼ぶときは、アクションで動く次の 3 つを使います。
 
 | アクション | 型 | すること |
 |---|---|---|
 | `find_field` | `stamp_skill_msgs/action/FindField` | カードが止まって見えるまで待ち、Claude で欄（`field_type` が `stamp` なら押印欄、`signature` なら署名欄）を探して `target_0` の TF を出す。`base_link` から見た位置・カード上の mm・欄のラベルを返す |
 | `press_stamp` | `stamp_skill_msgs/action/PressStamp` | `target_frame` の位置に、印面の真上 → 紙に当たるまで下ろす → 押し込む → 止める → 持ち上げる → 待機姿勢。目標の位置は動き出す前に 1 回だけ読むので、手先のカメラからカードが見えなくなっても押せる |
-
 | `stamp_tool` | `stamp_skill_msgs/action/StampTool` | `press_style:=contact` のときだけ。`command` が `take` なら はんこを置き場から取り、`return` なら置き場へ戻して待機姿勢に戻る。`use_stand:=false`（既定）のときは何もせず成功する（下の「はんこ置き場」） |
 
 どれも失敗したら abort し、取り消し（cancel）に応じます。
@@ -235,7 +265,7 @@ ros2 action send_goal /stamp_card manipulator_bt_msgs/action/RunSkill "{}" --fee
 - 待機姿勢（`watch_pose`）から見える範囲は狭く、紙の長い辺が前後を向いている（ロボット向き・向かいの人向き）とき、紙の中心がロボットから 30 cm だと手前の 2 つのマーカーが画面の下に切れます。35 cm なら 4 つとも入ります。
 - 紙が横向き（±90°）で中心が 35 cm のとき、`follow_marker` が失敗することがあります（ロボット向きと判定されない向きなので、上の木では正対しに行きません）。
 
-実機では、まだ確認していません。
+実機で確かめた範囲は、冒頭の「いまの状態」にまとめています（この木を実機で 1 周通すところは、まだです）。
 
 2026-11-30 にロボット無し（`use_mock_components:=true`）で確認（`press_style:=fixed` のサーバ）：`press_stamp` が最後まで成功・動作中の取り消し・目標の TF が無いときの abort、`find_field` が合成画像で真の位置と 1 mm 以内。
 
@@ -288,7 +318,7 @@ read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
 python3 tools/card_camera_test.py --device /dev/video2 --expect 78,110
 ```
 
-2026-11-16 に合成画像（カメラから 47 cm、斜め・回転あり）で確認した結果：`target_0` の位置は真の値と 1 mm 以内で一致。Claude で探す部分は未確認です。
+2026-11-16 に合成画像（カメラから 47 cm、斜め・回転あり）で確認した結果：`target_0` の位置は真の値と 1 mm 以内で一致。Claude で探す部分は、そのあと 2026-12-14（机上）と 2026-12-19（実機）に確かめました（冒頭の「いまの状態」）。
 
 ---
 
